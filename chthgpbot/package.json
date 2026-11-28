@@ -1,0 +1,35 @@
+{
+  "name": "chthgpbot",
+  "version": "1.0.0",
+  "description": "A companion and light moderator for Telegram groups of friends: shared expenses, polls, event RSVPs, reminders and birthdays, notes and lists, welcome and rules, and quiet moderation, running serverless on tgcloud",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chethober/bots.git",
+    "directory": "chthgpbot"
+  },
+  "keywords": [
+    "telegram",
+    "telegram-bot",
+    "group",
+    "moderation",
+    "expenses",
+    "polls",
+    "rsvp",
+    "reminders",
+    "notes",
+    "tgcloud"
+  ],
+  "devDependencies": {
+    "@tgcloud/cli": "^0.2.0"
+  },
+  "scripts": {
+    "deploy": "tgcloud push",
+    "status": "tgcloud status",
+    "run": "tgcloud run",
+    "setup": "tgcloud run endpoints/setup '{}'",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register.mjs test/imports.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register.mjs test/strings.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register.mjs test/money.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register.mjs test/split.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register.mjs test/parse.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register.mjs test/crew.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register-fake.mjs test/hub.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register-fake.mjs test/setup.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register-fake.mjs test/flow.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-widgets.js"
+  }
+}

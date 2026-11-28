@@ -20,6 +20,7 @@
   <a href="https://t.me/chthapibot"><img alt="Multi-tool" src="https://img.shields.io/badge/🧰_Multi--tool-@chthapibot-2CA5E0?logo=telegram&logoColor=white"></a>
   <a href="https://t.me/chsbrbot"><img alt="CVE alerts" src="https://img.shields.io/badge/🚨_CVE_alerts-@chsbrbot-2CA5E0?logo=telegram&logoColor=white"></a>
   <a href="https://t.me/chthmusicbot"><img alt="Music sync" src="https://img.shields.io/badge/🎧_Music_sync-@chthmusicbot-2CA5E0?logo=telegram&logoColor=white"></a>
+  <a href="https://t.me/chthgpbot"><img alt="Group companion" src="https://img.shields.io/badge/🫂_Group_companion-@chthgpbot-2CA5E0?logo=telegram&logoColor=white"></a>
   <a href="https://t.me/chthgrambot"><img alt="AI secretary" src="https://img.shields.io/badge/🤵_AI_secretary-@chthgrambot-2CA5E0?logo=telegram&logoColor=white"></a>
 </p>
 
@@ -41,6 +42,7 @@ instructions. Clone the repo, `cd` into the one you want, and follow its README.
 | [`chthapibot`](chthapibot) | [APIs](https://t.me/chthapibot) | Crypto prices, sports, food & drinks, random pickers and a daily briefing |
 | [`chthbrbot`](chthbrbot) | [Anonymous](https://t.me/chthbrbot) | Personal anonymous-message link bot: people message you without seeing who you are |
 | [`chthgamesbot`](chthgamesbot) | [Games 🎲](https://t.me/chthgamesbot) | Casino, poker, Persian card games (Hokm, Shelem) and party games: chat games, inline mode and a graphic Mini App. Play chips (buyable with Stars, never cashed out) |
+| [`chthgpbot`](chthgpbot) | [Group companion](https://t.me/chthgpbot) | A companion and quiet moderator for friends' groups: shared expenses with balances and settle-up, polls, event RSVPs, reminders and birthdays, shared lists and notes, welcome and rules, plus admin tools (warn → mute ladder, lock and quiet hours, join gate, link/forward/media policy, anti-flood, reports, purge, admin log). Command-driven in groups, buttons in private chat |
 | [`chthgrambot`](chthgrambot) | [Secretary](https://t.me/chthgrambot) | An AI secretary for your Telegram Business account: answers your private chats while you're away, in your tone or your own style. Anyone can use it with their own free Cloudflare Workers AI key |
 | [`chthmusicbot`](chthmusicbot) | [Music](https://t.me/chthmusicbot) | Syncs Spotify, YouTube Music and Apple Music playlists with groups, forum topics and channels, both ways; a shared Spotify queue for groups, /playlist, /top and /random in chats, and song search |
 | [`chthvpnbot`](chthvpnbot) | [VPN](https://t.me/chthvpnbot) | A directory of VPNs shared by their owners: public listings, private invites with passwords, anonymous memberships. Works best with [xtune](https://github.com/chethober/xtune) public profiles (an account per member), and manages xtune servers' users through management links |
@@ -63,7 +65,7 @@ The bots share one interface style:
   Each bot carries the same `tgcloud/lib/tips.js`, generated with `chth_products.js` and `report.js`
   from the shared CHTH kit; edit the kit, not these copies.
 
-Every bot follows it. The multi-utility bot also keeps its slash commands as typed shortcuts (and
+Every bot follows it, except that the group companion (`chthgpbot`) is driven by slash commands in groups (that is how group admins and members talk to a bot there) and keeps the buttons for its private chat. The multi-utility bot also keeps its slash commands as typed shortcuts (and
 a command menu in groups), and its hub screens are in English; some admin screens are English too.
 
 ## Run your own
@@ -123,6 +125,7 @@ The workflows read these repository secrets:
 | every bot | `CHTH_ADMIN_IDS` — JSON array of shared CHTH admin Telegram ids (optional; defaults to the merged list) |
 | `chsbrbot` | `CHSBRBOT_NVD_API_KEY`, `CHSBRBOT_GITHUB_TOKEN` (both optional) |
 | `chthgamesbot` | `CHTHGAMESBOT_BUTTON_SECRET`, `CHTHGAMESBOT_ADMIN_IDS` (a JSON array; prefer `CHTH_ADMIN_IDS`) |
+| `chthgpbot` | nothing beyond the shared ones. Until `CHTHGPBOT_TGCLOUD_TOKEN` is set its deploy and tick workflows only print a notice (no deploy, no release) |
 | `chthmusicbot` | `CHTHMUSICBOT_SPOTIFY_CLIENT_ID`, `CHTHMUSICBOT_GOOGLE_CLIENT_ID`, `CHTHMUSICBOT_GOOGLE_CLIENT_SECRET`, `CHTHMUSICBOT_APPLE_MUSIC_DEVELOPER_TOKEN`, `CHTHMUSICBOT_SONGLINK_API_KEY` (all optional) |
 
 See [`<bot>/AGENTS.md`](chthapibot/AGENTS.md) in any bot for the platform's module rules and
