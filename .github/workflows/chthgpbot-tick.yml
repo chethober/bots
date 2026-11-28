@@ -1,0 +1,63 @@
+# Timers for the group companion bot (chthgpbot): Telegram Serverless has no cron, so this runs
+# one pass every 5 minutes (GitHub's shortest interval; it can lag): send the reminders and
+# birthdays that are due, end timed locks, remove newcomers who never passed the join gate, and
+# lock or open chats for quiet hours. Every update the bot gets does the same, so an active group
+# doesn't depend on this. Needs the repository secret CHTHGPBOT_TGCLOUD_TOKEN; without it the run
+# only prints a notice. GitHub runs scheduled workflows only from the default branch.
+name: chthgpbot tick
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: chthgpbot-tick
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: chthgpbot
+    env:
+      TGCLOUD_TOKEN: ${{ secrets.CHTHGPBOT_TGCLOUD_TOKEN }}
+    steps:
+      - name: Check TGCLOUD_TOKEN
+        id: token
+        working-directory: .
+        run: |
+          if [ -z "$TGCLOUD_TOKEN" ]; then
+            echo "::notice::CHTHGPBOT_TGCLOUD_TOKEN is not set: nothing to tick."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v5
+        if: steps.token.outputs.ready == 'true'
+      - uses: actions/setup-node@v5
+        if: steps.token.outputs.ready == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: chthgpbot/package-lock.json
+      - if: steps.token.outputs.ready == 'true'
+        run: npm ci
+      # hub_secrets.js is git-ignored: write it from the optional repository secrets
+      # CHTH_HUB_URL and CHTHGPBOT_HUB_SECRET (empty switches hub reporting off).
+      - name: Write tgcloud/lib/hub_secrets.js
+        if: steps.token.outputs.ready == 'true'
+        run: |
+          node -e 'const s = (k) => JSON.stringify(process.env[k] ?? "");
+            require("fs").writeFileSync("tgcloud/lib/hub_secrets.js",
+              `export const HUB_URL = ${s("HUB_URL")};\nexport const HUB_SECRET = ${s("HUB_SECRET")};\nexport const HUB_SOURCE = ${s("HUB_SOURCE")};\n` +
+              `export const ADMIN_IDS = ${process.env.ADMIN_IDS || "[6330862227,8028710032]"};\n`)'
+        env:
+          HUB_URL: ${{ secrets.CHTH_HUB_URL }}
+          HUB_SECRET: ${{ secrets.CHTHGPBOT_HUB_SECRET }}
+          HUB_SOURCE: chthgpbot
+          ADMIN_IDS: ${{ secrets.CHTH_ADMIN_IDS }}
+      - if: steps.token.outputs.ready == 'true'
+        run: npx tgcloud run endpoints/tick '{}'

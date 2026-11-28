@@ -12,7 +12,7 @@ on:
         description: Which bot's profile to apply
         type: choice
         default: all
-        options: [all, chsbrbot, chthapibot, chthbrbot, chthgamesbot, chthgrambot, chthmusicbot, chthvpnbot]
+        options: [all, chsbrbot, chthapibot, chthbrbot, chthgamesbot, chthgpbot, chthgrambot, chthmusicbot, chthvpnbot]
 
 concurrency:
   group: bot-profiles
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        bot: ${{ fromJSON(inputs.bot == 'all' && '["chsbrbot","chthapibot","chthbrbot","chthgamesbot","chthgrambot","chthmusicbot","chthvpnbot"]' || format('["{0}"]', inputs.bot)) }}
+        bot: ${{ fromJSON(inputs.bot == 'all' && '["chsbrbot","chthapibot","chthbrbot","chthgamesbot","chthgpbot","chthgrambot","chthmusicbot","chthvpnbot"]' || format('["{0}"]', inputs.bot)) }}
     defaults:
       run:
         working-directory: ${{ matrix.bot }}
