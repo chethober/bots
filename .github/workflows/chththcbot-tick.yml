@@ -1,0 +1,71 @@
+# Drains the notification outbox of the auth/notifications bot (chththcbot) by hand: Telegram
+# Serverless has no cron, and CHTH ID normally sends notifications itself, so there is no
+# schedule. Run it from the Actions tab if CHTH ID queues messages for the bot (outbox.claim).
+# Needs the repository secret CHTHTHCBOT_TGCLOUD_TOKEN; without it the run only prints a notice.
+name: chththcbot tick
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: chththcbot-tick
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: chththcbot
+    env:
+      TGCLOUD_TOKEN: ${{ secrets.CHTHTHCBOT_TGCLOUD_TOKEN }}
+    steps:
+      - name: Check TGCLOUD_TOKEN
+        id: token
+        working-directory: .
+        run: |
+          if [ -z "$TGCLOUD_TOKEN" ]; then
+            echo "::notice::CHTHTHCBOT_TGCLOUD_TOKEN is not set: nothing to tick."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v5
+        if: steps.token.outputs.ready == 'true'
+      - uses: actions/setup-node@v5
+        if: steps.token.outputs.ready == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: chththcbot/package-lock.json
+      - if: steps.token.outputs.ready == 'true'
+        run: npm ci
+      # hub_secrets.js is git-ignored: write it from the optional repository secrets
+      # CHTH_HUB_URL and CHTHTHCBOT_HUB_SECRET (empty switches hub reporting off).
+      - name: Write tgcloud/lib/hub_secrets.js
+        if: steps.token.outputs.ready == 'true'
+        run: |
+          node -e 'const s = (k) => JSON.stringify(process.env[k] ?? "");
+            require("fs").writeFileSync("tgcloud/lib/hub_secrets.js",
+              `export const HUB_URL = ${s("HUB_URL")};\nexport const HUB_SECRET = ${s("HUB_SECRET")};\nexport const HUB_SOURCE = ${s("HUB_SOURCE")};\n` +
+              `export const ADMIN_IDS = ${process.env.ADMIN_IDS || "[6330862227,8028710032]"};\n`)'
+        env:
+          HUB_URL: ${{ secrets.CHTH_HUB_URL }}
+          HUB_SECRET: ${{ secrets.CHTHTHCBOT_HUB_SECRET }}
+          HUB_SOURCE: chththcbot
+          ADMIN_IDS: ${{ secrets.CHTH_ADMIN_IDS }}
+      # id_secrets.js is git-ignored too: the CHTH ID address and the shared signing secret for
+      # this bot (CHTH_ID_URL, CHTHTHCBOT_ID_SECRET). Empty keeps the bot answering, with every
+      # account feature saying CHTH ID isn't reachable.
+      - name: Write tgcloud/lib/id_secrets.js
+        if: steps.token.outputs.ready == 'true'
+        run: |
+          node -e 'const s = (k) => JSON.stringify(process.env[k] ?? "");
+            require("fs").writeFileSync("tgcloud/lib/id_secrets.js",
+              `export const ID_URL = ${JSON.stringify(process.env.ID_URL || "https://id.chth.wtf")};\nexport const ID_SECRET = ${s("ID_SECRET")};\n`)'
+        env:
+          ID_URL: ${{ secrets.CHTH_ID_URL }}
+          ID_SECRET: ${{ secrets.CHTHTHCBOT_ID_SECRET }}
+      - if: steps.token.outputs.ready == 'true'
+        run: npx tgcloud run endpoints/tick '{}'

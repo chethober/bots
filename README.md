@@ -21,6 +21,7 @@
   <a href="https://t.me/chsbrbot"><img alt="CVE alerts" src="https://img.shields.io/badge/🚨_CVE_alerts-@chsbrbot-2CA5E0?logo=telegram&logoColor=white"></a>
   <a href="https://t.me/chthmusicbot"><img alt="Music sync" src="https://img.shields.io/badge/🎧_Music_sync-@chthmusicbot-2CA5E0?logo=telegram&logoColor=white"></a>
   <a href="https://t.me/chthgpbot"><img alt="Group companion" src="https://img.shields.io/badge/🫂_Group_companion-@chthgpbot-2CA5E0?logo=telegram&logoColor=white"></a>
+  <a href="https://t.me/chththcbot"><img alt="Sign-in and notifications" src="https://img.shields.io/badge/🔐_Sign--in_%26_notifications-@chththcbot-2CA5E0?logo=telegram&logoColor=white"></a>
   <a href="https://t.me/chthgrambot"><img alt="AI secretary" src="https://img.shields.io/badge/🤵_AI_secretary-@chthgrambot-2CA5E0?logo=telegram&logoColor=white"></a>
 </p>
 
@@ -45,6 +46,7 @@ instructions. Clone the repo, `cd` into the one you want, and follow its README.
 | [`chthgpbot`](chthgpbot) | [Group companion](https://t.me/chthgpbot) | A companion and quiet moderator for friends' groups: shared expenses with balances and settle-up, polls, event RSVPs, reminders and birthdays, shared lists and notes, welcome and rules, plus admin tools (warn → mute ladder, lock and quiet hours, join gate, link/forward/media policy, anti-flood, reports, purge, admin log). Command-driven in groups, buttons in private chat |
 | [`chthgrambot`](chthgrambot) | [Secretary](https://t.me/chthgrambot) | An AI secretary for your Telegram Business account: answers your private chats while you're away, in your tone or your own style. Anyone can use it with their own free Cloudflare Workers AI key |
 | [`chthmusicbot`](chthmusicbot) | [Music](https://t.me/chthmusicbot) | Syncs Spotify, YouTube Music and Apple Music playlists with groups, forum topics and channels, both ways; a shared Spotify queue for groups, /playlist, /top and /random in chats, and song search |
+| [`chththcbot`](chththcbot) | [Sign-in](https://t.me/chththcbot) | The CHTH sign-in and notifications bot behind [id.chth.wtf](https://id.chth.wtf): approve a login, link or merge accounts, sign out devices, and choose notifications (all off until you turn them on, one-tap mute on every message) |
 | [`chthvpnbot`](chthvpnbot) | [VPN](https://t.me/chthvpnbot) | A directory of VPNs shared by their owners: public listings, private invites with passwords, anonymous memberships. Works best with [xtune](https://github.com/chethober/xtune) public profiles (an account per member), and manages xtune servers' users through management links |
 
 ## How they work
@@ -126,6 +128,7 @@ The workflows read these repository secrets:
 | `chsbrbot` | `CHSBRBOT_NVD_API_KEY`, `CHSBRBOT_GITHUB_TOKEN` (both optional) |
 | `chthgamesbot` | `CHTHGAMESBOT_BUTTON_SECRET`, `CHTHGAMESBOT_ADMIN_IDS` (a JSON array; prefer `CHTH_ADMIN_IDS`) |
 | `chthgpbot` | nothing beyond the shared ones. Until `CHTHGPBOT_TGCLOUD_TOKEN` is set its deploy and tick workflows only print a notice (no deploy, no release) |
+| `chththcbot` | `CHTHTHCBOT_ID_SECRET` (the signing secret shared with CHTH ID) and `CHTH_ID_URL` (defaults to `https://id.chth.wtf`), both optional. Until `CHTHTHCBOT_TGCLOUD_TOKEN` is set its deploy workflow only prints a notice (no deploy, no release); the tick workflow is manual only. See [`chththcbot/README.md`](chththcbot/README.md) |
 | `chthmusicbot` | `CHTHMUSICBOT_SPOTIFY_CLIENT_ID`, `CHTHMUSICBOT_GOOGLE_CLIENT_ID`, `CHTHMUSICBOT_GOOGLE_CLIENT_SECRET`, `CHTHMUSICBOT_APPLE_MUSIC_DEVELOPER_TOKEN`, `CHTHMUSICBOT_SONGLINK_API_KEY` (all optional) |
 
 See [`<bot>/AGENTS.md`](chthapibot/AGENTS.md) in any bot for the platform's module rules and
