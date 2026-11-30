@@ -7,6 +7,7 @@ node_modules/
 .tgcloud/
 **/tgcloud/lib/secrets.js
 **/tgcloud/lib/hub_secrets.js
+**/tgcloud/lib/id_secrets.js
 secrets.js
 
 # Local databases & build output

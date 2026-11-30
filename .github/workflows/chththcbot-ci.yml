@@ -1,0 +1,119 @@
+# CI/CD for chththcbot: tests every pull request and push to main; after the
+# tests pass on main, deploys to Telegram Serverless (tgcloud push) and applies
+# the safe schema changes (tgcloud migrate --safe). Destructive schema changes
+# are only listed in the log: apply them by hand with "npx tgcloud migrate".
+# Needs the repository secret CHTHTHCBOT_TGCLOUD_TOKEN (the bot's tgcloud project token).
+# Until that secret is set the deploy job only prints a notice and does nothing, so
+# merging does not deploy and the release (chththcbot-v1.0.0) is not cut yet.
+name: chththcbot CI/CD
+
+on:
+  push:
+    branches: [main]
+    paths: ['chththcbot/**', '.github/workflows/chththcbot-ci.yml']
+  pull_request:
+    paths: ['chththcbot/**', '.github/workflows/chththcbot-ci.yml']
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: chththcbot
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: chththcbot/package-lock.json
+      - run: npm ci
+      # hub_secrets.js is git-ignored; tests run with reporting off.
+      - run: cp hub_secrets.example.js tgcloud/lib/hub_secrets.js
+      - run: npm test
+
+  deploy:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the release
+    timeout-minutes: 10
+    # One deploy at a time: each push is conditional on the cloud's revision.
+    concurrency:
+      group: chththcbot-deploy
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: chththcbot
+    env:
+      TGCLOUD_TOKEN: ${{ secrets.CHTHTHCBOT_TGCLOUD_TOKEN }}
+    steps:
+      - name: Check TGCLOUD_TOKEN
+        id: token
+        working-directory: .
+        run: |
+          if [ -z "$TGCLOUD_TOKEN" ]; then
+            echo "::notice::CHTHTHCBOT_TGCLOUD_TOKEN is not set: nothing is deployed and no release is cut."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v5
+        if: steps.token.outputs.ready == 'true'
+        with:
+          fetch-depth: 0 # the version comes from the tags, the notes from the commits since
+      - uses: actions/setup-node@v5
+        if: steps.token.outputs.ready == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: chththcbot/package-lock.json
+      - if: steps.token.outputs.ready == 'true'
+        run: npm ci
+      # hub_secrets.js is git-ignored: write it from the optional repository secrets
+      # CHTH_HUB_URL and CHTHTHCBOT_HUB_SECRET (empty switches hub reporting off).
+      - name: Write tgcloud/lib/hub_secrets.js
+        if: steps.token.outputs.ready == 'true'
+        run: |
+          node -e 'const s = (k) => JSON.stringify(process.env[k] ?? "");
+            require("fs").writeFileSync("tgcloud/lib/hub_secrets.js",
+              `export const HUB_URL = ${s("HUB_URL")};\nexport const HUB_SECRET = ${s("HUB_SECRET")};\nexport const HUB_SOURCE = ${s("HUB_SOURCE")};\n` +
+              `export const ADMIN_IDS = ${process.env.ADMIN_IDS || "[6330862227,8028710032]"};\n`)'
+        env:
+          HUB_URL: ${{ secrets.CHTH_HUB_URL }}
+          HUB_SECRET: ${{ secrets.CHTHTHCBOT_HUB_SECRET }}
+          HUB_SOURCE: chththcbot
+          ADMIN_IDS: ${{ secrets.CHTH_ADMIN_IDS }}
+      # id_secrets.js is git-ignored too: the CHTH ID address and the shared signing secret for
+      # this bot (CHTH_ID_URL, CHTHTHCBOT_ID_SECRET). Empty keeps the bot answering, with every
+      # account feature saying CHTH ID isn't reachable.
+      - name: Write tgcloud/lib/id_secrets.js
+        if: steps.token.outputs.ready == 'true'
+        run: |
+          node -e 'const s = (k) => JSON.stringify(process.env[k] ?? "");
+            require("fs").writeFileSync("tgcloud/lib/id_secrets.js",
+              `export const ID_URL = ${JSON.stringify(process.env.ID_URL || "https://id.chth.wtf")};\nexport const ID_SECRET = ${s("ID_SECRET")};\n`)'
+        env:
+          ID_URL: ${{ secrets.CHTH_ID_URL }}
+          ID_SECRET: ${{ secrets.CHTHTHCBOT_ID_SECRET }}
+      # .tgcloud/ is git-ignored: fetch the cloud snapshot and revision into a
+      # fresh one so push sends only the diff and removes deleted modules.
+      - if: steps.token.outputs.ready == 'true'
+        run: mkdir -p .tgcloud && npx tgcloud fetch
+      - if: steps.token.outputs.ready == 'true'
+        run: npx tgcloud push
+      - if: steps.token.outputs.ready == 'true'
+        run: npx tgcloud migrate --safe
+      # Every deploy that changes this bot is a release: chththcbot-vX.Y.Z, the patch number raised
+      # by each (the first one is the version in package.json, 1.0.0). The CHTH hub posts it to
+      # the updates channel.
+      - name: Publish GitHub release
+        if: steps.token.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PREFIX: chththcbot-
+          RELEASE_TITLE: chththcbot
+        run: node ../.github/scripts/release.mjs publish

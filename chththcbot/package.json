@@ -1,0 +1,31 @@
+{
+  "name": "chththcbot",
+  "version": "1.0.0",
+  "description": "The CHTH account bot: one-tap sign-in approval, Google and Telegram linking, device management and opt-in notifications for CHTH Café, Gym and Shop, running serverless on tgcloud",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chethober/bots.git",
+    "directory": "chththcbot"
+  },
+  "keywords": [
+    "telegram",
+    "telegram-bot",
+    "login",
+    "sso",
+    "notifications",
+    "tgcloud"
+  ],
+  "devDependencies": {
+    "@tgcloud/cli": "^0.2.0"
+  },
+  "scripts": {
+    "deploy": "tgcloud push",
+    "status": "tgcloud status",
+    "run": "tgcloud run",
+    "setup": "tgcloud run endpoints/setup '{}'",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register.mjs test/imports.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register.mjs test/strings.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register-fake.mjs test/hub.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register-fake.mjs test/setup.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register-fake.mjs test/notify.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/register-fake.mjs test/flow.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-widgets.js"
+  }
+}
