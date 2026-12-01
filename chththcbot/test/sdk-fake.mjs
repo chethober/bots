@@ -1,5 +1,6 @@
 // An in-memory stand-in for the tgcloud SDK, for flow tests: a tiny query
-// builder over arrays, a recording Bot API and a routable fetch.
+// builder over arrays, a recording Bot API and a routable fetch. `state.dbDown` makes every query
+// fail like a broken tgcloud database.
 export const state = { tables: new Map(), calls: [], routes: [], msgId: 1000, files: {}, fail: {} };
 
 const colFactory = (type) => (name, opts) => {
@@ -72,6 +73,7 @@ class Query {
   returning() { this.ret = true; return this; }
   match(r) { return this.preds.every((p) => p.__pred(r)); }
   exec() {
+    if (state.dbDown) throw new Error('Sqlite error');
     const t = T(this.def);
     if (this.kind === 'select') {
       let rows = t.rows.filter((r) => this.match(r)).map((r) => ({ ...r }));
@@ -121,7 +123,10 @@ export const db = {
   insert: (def) => new Query('insert', def),
   update: (def) => new Query('update', def),
   delete: (def) => new Query('delete', def),
-  $count: async (def, p) => T(def).rows.filter((r) => !p || p.__pred(r)).length,
+  $count: async (def, p) => {
+    if (state.dbDown) throw new Error('Sqlite error');
+    return T(def).rows.filter((r) => !p || p.__pred(r)).length;
+  },
 };
 
 export class BotApiError extends Error {

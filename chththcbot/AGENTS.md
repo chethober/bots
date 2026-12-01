@@ -38,6 +38,9 @@ card (widget), optional phone share for café stamps, and the hub admin commands
 - **Strings:** every text is in `lib/strings.js` in en/fa/ar/ru/es (notification texts in
   `lib/notify.js`); `npm test` fails if a key or a language is missing. Values placed into
   messages must be escaped with `esc()`; button labels and toasts are plain text.
+- **The database is optional:** sign-in, linking and notifications must keep working when every
+  query fails (tgcloud's "Sqlite error"). Any DB call on a user's path goes through
+  `optionalDb()` (`lib/util.js`); `test/nodb.mjs` runs the flows with the database down.
 - **Privacy:** `schema.js` stores only the language, clean-chat message ids, a roster row and
   counters. Never store phone numbers, emails, match codes, requests or notification choices.
 - **Generated files** (`lib/chth_hub.js`, `chth_products.js`, `report.js`, `hub_command.js`,
