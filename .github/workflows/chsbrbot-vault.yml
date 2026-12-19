@@ -1,12 +1,10 @@
-# Daily security write-ups and CVEs: fetch public sources, curate with GitHub
-# Models (GITHUB_TOKEN + models: read), publish notes to chethober/Notes when
-# NOTES_TOKEN is set, and ingest digest items into chsbrbot. No instant
-# Telegram pushes: write-ups appear in the bot's daily/weekly digest.
+# Daily security write-ups and CVEs: fetch public sources, rank and template
+# the notes, publish to chethober/Notes when NOTES_TOKEN is set, and ingest
+# digest items into chsbrbot. No instant Telegram pushes: write-ups appear
+# in the bot's daily/weekly digest. Curation is deterministic; no LLM.
 #
 # Needs CHSBRBOT_TGCLOUD_TOKEN to ingest. NOTES_TOKEN is optional: without it
 # the Notes clone/publish is skipped and the rest of the run still happens.
-# GitHub Models is attempted first; if the hosted API is unavailable the
-# curator falls back to ranked, source-grounded extractive notes.
 name: chsbrbot vault
 
 on:
@@ -25,7 +23,6 @@ concurrency:
 
 permissions:
   contents: read
-  models: read
 
 jobs:
   vault:
@@ -34,8 +31,6 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       NOTES_TOKEN: ${{ secrets.NOTES_TOKEN }}
-      MODELS_MODEL: ${{ vars.MODELS_MODEL != '' && vars.MODELS_MODEL || 'openai/gpt-4.1-mini' }}
-      CURATE_MODE: auto
       VAULT_DIR: ${{ github.workspace }}/vault-pipeline/.vault
     steps:
       - uses: actions/checkout@v5
@@ -83,7 +78,7 @@ jobs:
             --output vault-pipeline/candidates.json --days 7 --max-writeups 20 --max-cves 14 \
             "${extra[@]}"
 
-      - name: Curate with GitHub Models
+      - name: Curate with ranking and templates
         env:
           DRY_RUN: ${{ steps.flags.outputs.dry_run }}
         run: |
@@ -93,7 +88,6 @@ jobs:
             --input vault-pipeline/candidates.json \
             --selected vault-pipeline/selected.json \
             --ingest vault-pipeline/ingest.json \
-            --mode auto \
             "${extra[@]}"
 
       - name: Publish notes

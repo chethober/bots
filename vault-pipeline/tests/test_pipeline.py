@@ -99,7 +99,8 @@ class PipelineTests(unittest.TestCase):
             vault = os.path.join(tmp, "vault")
             mini_vault(vault)
             selected = os.path.join(tmp, "selected.json")
-            json.dump({"date": "2026-12-18", "writeups": [SAMPLE_WRITEUP], "cves": [SAMPLE_CVE]}, open(selected, "w"))
+            with open(selected, "w", encoding="utf-8") as f:
+                json.dump({"date": "2026-12-18", "writeups": [SAMPLE_WRITEUP], "cves": [SAMPLE_CVE]}, f)
             args = vp.argparse.Namespace(
                 vault=vault, input=selected, dry_run=True, no_pull=True, no_push=True,
                 date=None, message=None, show_diff=False, preview_dir=os.path.join(tmp, "preview"),
@@ -112,66 +113,36 @@ class PipelineTests(unittest.TestCase):
 
 
 class CurateTests(unittest.TestCase):
-    def test_extract_json_from_fence(self):
-        data = curate.extract_json("```json\n{\"writeup_ids\": [\"W1\"]}\n```")
-        self.assertEqual(data["writeup_ids"], ["W1"])
+    def test_no_llm_client_remains(self):
+        with open(os.path.join(ROOT, "curate.py"), encoding="utf-8") as f:
+            source = f.read()
+        for banned in ("models.github.ai", "CURATE_MODE", "MODELS_MODEL", "chat_complete", "GitHub Models"):
+            self.assertNotIn(banned, source)
 
-    def test_extract_json_rejects_retired_ok(self):
-        with self.assertRaises(RuntimeError) as ctx:
-            curate.extract_json("OK")
-        self.assertIn("retired placeholder", str(ctx.exception))
+    def test_extract_code_from_fence_and_pre(self):
+        self.assertIn("fetch(url)", curate.extract_code("intro\n```python\nfetch(url)\n```\n"))
+        self.assertIn("GET /", curate.extract_code("<pre>GET / HTTP/1.1</pre>"))
+        self.assertEqual(curate.extract_code("no code here"), "")
 
-    def test_chat_complete_retries_429_then_parses(self):
-        calls = {"n": 0}
+    def test_ranking_prefers_kev_and_skips_covered_followups(self):
+        cands = {
+            "writeups": [
+                {"id": "W1", "kind": "advisory", "title": "Covered follow-up", "url": "https://example.com/a",
+                 "source": "GHSA reviewed", "cve_already_covered_in_vault": True, "severity": "high"},
+                {"id": "W2", "kind": "blog", "title": "PortSwigger SSRF", "url": "https://example.com/b",
+                 "source": "PortSwigger Research", "severity": "high"},
+            ],
+            "cves": [
+                {"id": "C1", "cve_id": "CVE-2026-10002", "title": "Medium", "cvss": 8.1, "severity": "HIGH"},
+                {"id": "C2", "cve_id": "CVE-2026-10003", "title": "KEV", "cvss": 9.8, "severity": "CRITICAL", "in_kev": True},
+            ],
+        }
+        writeups = curate.pick_writeups(cands, 1)
+        cves = curate.pick_cves(cands, 1)
+        self.assertEqual(writeups[0]["id"], "W2")
+        self.assertEqual(cves[0]["cve_id"], "CVE-2026-10003")
 
-        class Resp:
-            def __init__(self, body, headers=None):
-                self._body = body.encode()
-                self.headers = headers or {"Content-Type": "application/json"}
-
-            def read(self):
-                return self._body
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-        def fake_urlopen(req, timeout=0):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                err = curate.urllib.error.HTTPError(req.full_url, 429, "slow", {"Retry-After": "0"}, None)
-                err.read = lambda: b"rate"
-                raise err
-            body = json.dumps({"choices": [{"message": {"content": "{\"ok\": true}"}}]})
-            return Resp(body)
-
-        with mock.patch.object(curate.urllib.request, "urlopen", fake_urlopen), \
-                mock.patch.object(curate.time, "sleep", lambda *_: None):
-            text = curate.chat_complete([{"role": "user", "content": "hi"}], token="t")
-        self.assertEqual(json.loads(text), {"ok": True})
-        self.assertEqual(calls["n"], 2)
-
-    def test_chat_complete_detects_retired_plain_ok(self):
-        class Resp:
-            headers = {"Content-Type": "text/plain"}
-
-            def read(self):
-                return b"OK"
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-        with mock.patch.object(curate.urllib.request, "urlopen", lambda *a, **k: Resp()):
-            with self.assertRaises(RuntimeError) as ctx:
-                curate.chat_complete([{"role": "user", "content": "hi"}], token="t")
-        self.assertIn("non-JSON", str(ctx.exception))
-
-    def test_heuristic_curate_and_dry_run_files(self):
+    def test_template_curate_is_deterministic_and_grounded(self):
         cands = {
             "date": "2026-12-18",
             "writeups": [{
@@ -187,42 +158,46 @@ class CurateTests(unittest.TestCase):
                 "cwes": ["CWE-918"], "summary": "Acme Gateway fetches attacker URLs.",
             }],
         }
-        with mock.patch.object(curate, "fetch_page", lambda url: "Acme Gateway SSRF. Fetch any URL. No code sample."):
-            selected, ingest, used = curate.curate(cands, mode="heuristic")
-        self.assertEqual(used, "heuristic")
+        pages = {
+            "https://example.com/ssrf": "Acme Gateway SSRF.\n```http\nGET /fetch?url=http://169.254.169.254/\n```\n",
+            "https://nvd.nist.gov/vuln/detail/CVE-2026-10001": "Acme Gateway fetches attacker URLs. No code sample.",
+        }
+        selected, ingest = curate.curate(cands, fetch=lambda url: pages.get(url, ""))
+        again, _ = curate.curate(cands, fetch=lambda url: pages.get(url, ""))
+        self.assertEqual(selected, again)
         self.assertEqual(vp.validate_selection(selected, "."), [])
         self.assertEqual(selected["writeups"][0]["vuln_class"], "SSRF")
+        self.assertIn("169.254.169.254", selected["writeups"][0]["steps"])
         self.assertIn("does not publish", selected["cves"][0]["vulnerable_code"])
         self.assertEqual(ingest["items"][0]["url"], "https://example.com/ssrf")
         self.assertNotIn("_kind", selected["writeups"][0])
 
-    def test_models_selection_uses_returned_ids(self):
+    def test_cli_dry_run_writes_outputs(self):
         cands = {
             "date": "2026-12-18",
-            "writeups": [
-                {"id": "W1", "kind": "blog", "title": "Low", "url": "https://example.com/a", "summary": "xss"},
-                {"id": "W2", "kind": "blog", "title": "High", "url": "https://example.com/b", "summary": "ssrf"},
-            ],
-            "cves": [{"id": "C1", "cve_id": "CVE-2026-1", "title": "One", "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-1"}],
+            "writeups": [{
+                "id": "W1", "kind": "blog", "title": "Acme SSRF write-up",
+                "url": "https://example.com/ssrf", "summary": "SSRF in Acme Gateway.",
+            }],
+            "cves": [{
+                "id": "C1", "cve_id": "CVE-2026-10001", "title": "Acme Gateway SSRF",
+                "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-10001",
+                "cwes": ["CWE-918"], "summary": "Acme Gateway fetches attacker URLs.",
+            }],
         }
-
-        def fake_json(messages, **kwargs):
-            text = messages[-1]["content"]
-            if "writeup_ids" in text:
-                return {"writeup_ids": ["W2"], "cve_ids": ["C1"]}
-            return {
-                "writeups": [SAMPLE_WRITEUP],
-                "cves": [SAMPLE_CVE],
-                "ingest": [{"kind": "blog", "title": SAMPLE_WRITEUP["title"], "url": SAMPLE_WRITEUP["source"],
-                            "summary": "short"}],
-            }
-
-        with mock.patch.object(curate, "chat_json", fake_json), \
-                mock.patch.object(curate, "fetch_page", lambda url: "page"):
-            selected, ingest, used = curate.curate(cands, mode="models", n_writeups=1, n_cves=1)
-        self.assertEqual(used, "models")
-        self.assertEqual(selected["writeups"][0]["source"], SAMPLE_WRITEUP["source"])
-        self.assertEqual(ingest["items"][0]["summary"], "short")
+        with tempfile.TemporaryDirectory() as tmp:
+            inp = os.path.join(tmp, "candidates.json")
+            selected = os.path.join(tmp, "selected.json")
+            ingest = os.path.join(tmp, "ingest.json")
+            with open(inp, "w", encoding="utf-8") as f:
+                json.dump(cands, f)
+            argv = ["curate.py", "--input", inp, "--selected", selected, "--ingest", ingest, "--dry-run"]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(curate, "fetch_raw", lambda url: "SSRF page"):
+                self.assertEqual(curate.main(), 0)
+            self.assertTrue(os.path.exists(selected))
+            self.assertTrue(os.path.exists(ingest))
+            data = json.load(open(selected, encoding="utf-8"))
+            self.assertEqual(vp.validate_selection(data, "."), [])
 
 
 if __name__ == "__main__":

@@ -1,31 +1,28 @@
 #!/usr/bin/env python3
-"""Select and summarise daily vault candidates with GitHub Models.
+"""Deterministic curation for the daily vault pipeline.
 
-Reads candidates.json from vault_pipeline.py fetch, asks GitHub Models to pick
+Reads candidates.json from vault_pipeline.py fetch, ranks and selects
 ~10 write-ups and ~4–5 CVEs, fetches the chosen source pages, and writes
-selected.json (for vault_pipeline.py publish) plus ingest.json (for chsbrbot).
+template-formatted selected.json (for vault_pipeline.py publish) plus
+ingest.json (for chsbrbot). No LLM or external model is used.
 
-Stdlib only. Never prints GITHUB_TOKEN.
+Stdlib only.
 """
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import re
 import sys
-import time
-import urllib.error
-import urllib.request
 
 import vault_pipeline as vp
 
-DEFAULT_ENDPOINT = "https://models.github.ai/inference/chat/completions"
-DEFAULT_MODEL = "openai/gpt-4.1-mini"
 WRITEUP_TARGET = 10
 CVE_TARGET = 5
 PAGE_CHARS = 8000
-MAX_RETRIES = 4
+PER_SOURCE_CAP = 3
 
 CLASS_HINTS = [
     ("XSS", re.compile(r"\b(xss|cross-site scripting|dompurify|innerhtml)\b", re.I)),
@@ -67,123 +64,14 @@ CWE_CLASS = {
     "CWE-444": "RequestSmuggling", "CWE-1336": "SSTI", "CWE-74": "CommandInjection",
 }
 
+NO_CODE = "The source does not publish a code excerpt or payload."
+NO_PATCH = "See the vendor advisory or patch commit. No patched excerpt was published in the fetched source."
+KIND_RANK = {"blog": 3, "hackerone": 2, "advisory": 1}
+SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+
 
 def log(*a):
     print(*a, file=sys.stderr, flush=True)
-
-
-def models_token():
-    return os.environ.get("GITHUB_TOKEN") or os.environ.get("MODELS_TOKEN") or ""
-
-
-def extract_json(text):
-    """Parse a JSON object from a model reply, including fenced blocks."""
-    if not text or not str(text).strip():
-        raise ValueError("empty model response")
-    s = str(text).strip()
-    if s == "OK":
-        raise RuntimeError(
-            "GitHub Models returned the retired placeholder body 'OK'. "
-            "The models.github.ai inference API is no longer serving completions."
-        )
-    fence = re.search(r"```(?:json)?\s*(\{.*\}|\[.*\])\s*```", s, re.S)
-    if fence:
-        s = fence.group(1)
-    else:
-        start, end = s.find("{"), s.rfind("}")
-        if start >= 0 and end > start:
-            s = s[start:end + 1]
-    return json.loads(s)
-
-
-def _sleep_retry(attempt, retry_after=None):
-    if retry_after:
-        try:
-            time.sleep(min(float(retry_after), 30))
-            return
-        except ValueError:
-            pass
-    time.sleep(min(2 ** attempt, 16))
-
-
-def chat_complete(messages, *, model=None, endpoint=None, token=None, timeout=90):
-    """Call GitHub Models chat/completions. Retries rate limits and 5xx."""
-    endpoint = endpoint or os.environ.get("MODELS_ENDPOINT") or DEFAULT_ENDPOINT
-    model = model or os.environ.get("MODELS_MODEL") or DEFAULT_MODEL
-    token = token if token is not None else models_token()
-    if not token:
-        raise RuntimeError("GITHUB_TOKEN is unset; GitHub Models needs models: read")
-    body = json.dumps({
-        "model": model,
-        "messages": messages,
-        "temperature": 0.2,
-    }).encode()
-    last = None
-    for attempt in range(MAX_RETRIES):
-        req = urllib.request.Request(endpoint, data=body, method="POST", headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "User-Agent": "chethober-bots-vault-pipeline",
-        })
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read().decode("utf-8", "replace")
-                ctype = (r.headers.get("Content-Type") or "").lower()
-        except urllib.error.HTTPError as e:
-            raw = e.read().decode("utf-8", "replace") if e.fp else ""
-            last = f"HTTP {e.code}: {raw[:180]}"
-            if e.code in (429, 500, 502, 503, 504) and attempt < MAX_RETRIES - 1:
-                _sleep_retry(attempt, e.headers.get("Retry-After") if e.headers else None)
-                continue
-            raise RuntimeError(last) from e
-        except Exception as e:
-            last = f"{type(e).__name__}: {e}"[:180]
-            if attempt < MAX_RETRIES - 1:
-                _sleep_retry(attempt)
-                continue
-            raise RuntimeError(last) from e
-        if raw.strip() == "OK" or "json" not in ctype and not raw.lstrip().startswith("{"):
-            raise RuntimeError(
-                "GitHub Models returned a non-JSON body "
-                f"(content-type {ctype or 'unknown'}): {raw.strip()[:80]!r}. "
-                "The hosted inference API appears unavailable."
-            )
-        try:
-            payload = json.loads(raw)
-        except json.JSONDecodeError as e:
-            last = f"JSON parse: {e}"
-            if attempt < MAX_RETRIES - 1:
-                _sleep_retry(attempt)
-                continue
-            raise RuntimeError(last) from e
-        content = (((payload.get("choices") or [{}])[0].get("message") or {}).get("content"))
-        if not content:
-            last = "empty choices[0].message.content"
-            if attempt < MAX_RETRIES - 1:
-                _sleep_retry(attempt)
-                continue
-            raise RuntimeError(last)
-        return content
-    raise RuntimeError(last or "GitHub Models request failed")
-
-
-def chat_json(messages, **kwargs):
-    """Call the model and parse JSON, retrying on parse failures."""
-    last = None
-    for attempt in range(3):
-        try:
-            return extract_json(chat_complete(messages, **kwargs))
-        except (ValueError, json.JSONDecodeError, RuntimeError) as e:
-            last = e
-            if "retired placeholder" in str(e) or "no longer serving" in str(e) or "unavailable" in str(e):
-                raise
-            log(f"model JSON retry {attempt + 1}: {e}")
-            messages = list(messages) + [{
-                "role": "user",
-                "content": "Your previous reply was not valid JSON. Reply with a single JSON object only.",
-            }]
-    raise RuntimeError(f"could not parse model JSON: {last}")
 
 
 def infer_class(text, cwes=None):
@@ -198,7 +86,7 @@ def infer_class(text, cwes=None):
     return "InformationDisclosure"
 
 
-def fetch_page(url):
+def fetch_raw(url):
     if not url:
         return ""
     try:
@@ -207,99 +95,114 @@ def fetch_page(url):
         log(f"fetch failed {url}: {e}")
         return ""
     if isinstance(raw, bytes):
-        text = raw.decode("utf-8", "replace")
-    else:
-        text = str(raw)
-    return vp.trim(text, PAGE_CHARS)
+        return raw.decode("utf-8", "replace")
+    return str(raw)
 
 
-def extract_code(page):
-    blocks = re.findall(r"```[\w+-]*\n(.*?)```", page or "", re.S)
-    if blocks:
-        return "\n\n".join(b.strip() for b in blocks[:2] if b.strip())[:1500]
-    return ""
+def page_text(raw):
+    return vp.trim(raw or "", PAGE_CHARS)
 
 
-def compact_candidates(cands):
-    def slim_w(w):
-        keep = ("id", "kind", "title", "url", "published", "source", "author", "ghsa_id",
-                "h1_id", "cve_id", "severity", "cvss", "in_kev", "cve_already_covered_in_vault",
-                "cve_note_in_vault", "packages", "cwes", "summary")
-        return {k: w[k] for k in keep if k in w and w[k] not in (None, "", [], False)}
-
-    def slim_c(c):
-        keep = ("id", "cve_id", "title", "url", "published", "source", "in_kev", "ghsa_id",
-                "cvss", "cvss_vector", "severity", "cwes", "packages", "summary")
-        return {k: c[k] for k in keep if k in c and c[k] not in (None, "", [], False)}
-
-    return {
-        "date": cands.get("date"),
-        "vuln_classes": list((cands.get("vuln_classes") or vp.CLASSES).keys()),
-        "writeups": [slim_w(w) for w in cands.get("writeups") or []],
-        "cves": [slim_c(c) for c in cands.get("cves") or []],
-    }
-
-
-def pick_heuristic(cands, n_writeups=WRITEUP_TARGET, n_cves=CVE_TARGET):
-    writeups = []
-    for w in cands.get("writeups") or []:
-        writeups.append(w)
-        if len(writeups) >= n_writeups:
+def extract_code(raw):
+    """Return only code that actually appears in the fetched source."""
+    text = raw or ""
+    blocks = re.findall(r"```[\w+-]*\n(.*?)```", text, re.S)
+    if not blocks:
+        blocks = re.findall(r"(?is)<pre[^>]*>(.*?)</pre>", text)
+    if not blocks:
+        blocks = re.findall(r"(?is)<code[^>]*>(.*?)</code>", text)
+    cleaned = []
+    for block in blocks:
+        piece = html.unescape(re.sub(r"(?s)<[^>]+>", "", block)).strip()
+        if piece:
+            cleaned.append(piece)
+        if len(cleaned) >= 2:
             break
-    cves = []
-    for c in cands.get("cves") or []:
-        cves.append(c)
-        if len(cves) >= n_cves:
+    return "\n\n".join(cleaned)[:1500]
+
+
+def writeup_rank(item):
+    score = KIND_RANK.get(item.get("kind"), 0)
+    score += SEV_RANK.get(str(item.get("severity") or "").lower(), 0)
+    if item.get("in_kev"):
+        score += 4
+    if item.get("cvss"):
+        try:
+            score += 1 if float(item["cvss"]) >= 9 else 0
+        except (TypeError, ValueError):
+            pass
+    if item.get("cve_already_covered_in_vault"):
+        score -= 4
+    if item.get("bounty_usd"):
+        score += 1
+    return (score, item.get("published") or "", item.get("id") or "")
+
+
+def cve_rank(item):
+    score = 0
+    if item.get("in_kev"):
+        score += 10
+    score += SEV_RANK.get(str(item.get("severity") or "").lower(), 0)
+    try:
+        cvss = float(item.get("cvss") or 0)
+    except (TypeError, ValueError):
+        cvss = 0
+    if cvss >= 9:
+        score += 3
+    elif cvss >= 8:
+        score += 1
+    return (score, item.get("published") or "", item.get("cve_id") or "")
+
+
+def pick_writeups(cands, n=WRITEUP_TARGET):
+    pool = [w for w in (cands.get("writeups") or []) if w.get("url") and w.get("title")]
+    pool.sort(key=writeup_rank, reverse=True)
+    picked, per_src = [], {}
+    for item in pool:
+        src = item.get("source") or item.get("kind") or "unknown"
+        if per_src.get(src, 0) >= PER_SOURCE_CAP:
+            continue
+        per_src[src] = per_src.get(src, 0) + 1
+        picked.append(item)
+        if len(picked) >= n:
+            return picked
+    for item in pool:
+        if item not in picked:
+            picked.append(item)
+        if len(picked) >= n:
             break
-    return writeups, cves
+    return picked
 
 
-def pick_with_model(cands, n_writeups=WRITEUP_TARGET, n_cves=CVE_TARGET):
-    slim = compact_candidates(cands)
-    prompt = (
-        "You curate a daily security vault. Select the highest-signal items.\n"
-        f"Pick up to {n_writeups} write-ups/advisories and up to {n_cves} CVEs.\n"
-        "Skip low-signal marketing, duplicates, and CVEs already covered when a better uncovered CVE exists.\n"
-        "Prefer technical write-ups (PortSwigger, Project Zero, Assetnote, watchTowr, GHSA with detail, HackerOne).\n"
-        "Prefer KEV / critical / high CVEs.\n"
-        "Reply with JSON only: {\"writeup_ids\": [\"W1\", ...], \"cve_ids\": [\"C1\", ...]}\n"
-        "Use only ids that appear in the candidate lists.\n\n"
-        + json.dumps(slim, ensure_ascii=False)
-    )
-    data = chat_json([
-        {"role": "system", "content": "You are a careful security researcher. Output JSON only."},
-        {"role": "user", "content": prompt},
-    ])
-    w_ids = [str(x) for x in (data.get("writeup_ids") or [])]
-    c_ids = [str(x) for x in (data.get("cve_ids") or [])]
-    by_w = {w["id"]: w for w in cands.get("writeups") or []}
-    by_c = {c["id"]: c for c in cands.get("cves") or []}
-    writeups = [by_w[i] for i in w_ids if i in by_w][:n_writeups]
-    cves = [by_c[i] for i in c_ids if i in by_c][:n_cves]
-    if len(writeups) < min(3, n_writeups) or (cands.get("cves") and not cves):
-        hw, hc = pick_heuristic(cands, n_writeups, n_cves)
-        writeups = writeups or hw
-        cves = cves or hc
-    return writeups, cves
+def pick_cves(cands, n=CVE_TARGET):
+    pool = [c for c in (cands.get("cves") or []) if c.get("cve_id")]
+    pool.sort(key=cve_rank, reverse=True)
+    return pool[:n]
 
 
-NO_CODE = "The source does not publish a code excerpt or payload. Do not treat this as a reconstructed diff."
+def facts_from(item, page):
+    summary = (item.get("summary") or "").strip()
+    excerpt = page_text(page)
+    if summary and excerpt:
+        return vp.trim(summary + " " + excerpt, 1200)
+    return vp.trim(summary or excerpt or item.get("title") or "", 1200)
 
 
-def grounded_writeup(item, page):
+def template_writeup(item, page):
     title = item.get("title") or "Untitled write-up"
     url = item.get("url") or ""
     summary = item.get("summary") or ""
-    facts = vp.trim(page or summary, 1200) or summary or title
-    cls = infer_class(" ".join([title, summary, page or "", " ".join(item.get("cwes") or [])]), item.get("cwes"))
+    facts = facts_from(item, page) or title
+    cls = infer_class(" ".join([title, summary, page_text(page), " ".join(item.get("cwes") or [])]), item.get("cwes"))
     code = extract_code(page) or NO_CODE
     short = vp.safe_filename(re.sub(r"^CVE-\d{4}-\d+\s*[:\-–]?\s*", "", title))[:80] or "write-up"
     cves = [item["cve_id"]] if item.get("cve_id") else []
+    source_label = item.get("ghsa_id") or (f"H1#{item['h1_id']}" if item.get("h1_id") else "original")
     return {
         "short_title": short,
         "title": title,
         "source": url,
-        "source_label": item.get("ghsa_id") or (f"H1#{item['h1_id']}" if item.get("h1_id") else "original"),
+        "source_label": source_label,
         "source_title": title,
         "published": item.get("published") or vp.today().isoformat(),
         "author": item.get("author") or item.get("source") or "",
@@ -318,7 +221,7 @@ def grounded_writeup(item, page):
         ],
         "references": ([{"kind": "Advisory", "label": item["ghsa_id"], "url": url}] if item.get("ghsa_id") else []),
         "backlink_hook": vp.trim(facts, 160),
-        "_kind": item.get("kind"),
+        "_kind": item.get("kind") or "blog",
         "_ghsa_id": item.get("ghsa_id"),
         "_h1_id": item.get("h1_id"),
         "_cve_id": item.get("cve_id"),
@@ -327,12 +230,12 @@ def grounded_writeup(item, page):
     }
 
 
-def grounded_cve(item, page):
+def template_cve(item, page):
     cid = item["cve_id"].upper()
     title = item.get("title") or cid
-    summary = item.get("summary") or page or title
-    facts = vp.trim((page or "") + " " + summary, 1400)
-    cls = infer_class(" ".join([title, summary, page or "", " ".join(item.get("cwes") or [])]), item.get("cwes"))
+    summary = item.get("summary") or ""
+    facts = facts_from(item, page) or title
+    cls = infer_class(" ".join([title, summary, page_text(page), " ".join(item.get("cwes") or [])]), item.get("cwes"))
     code = extract_code(page) or NO_CODE
     packages = item.get("packages") or []
     cwes = item.get("cwes") or []
@@ -351,15 +254,14 @@ def grounded_cve(item, page):
         "advisories": ([{"label": item["ghsa_id"], "url": item.get("ghsa_url") or item.get("url")}]
                        if item.get("ghsa_id") else []),
         "index_section": vp.SECTION_BY_CLASS.get(cls, 9),
-        "index_summary": vp.trim(summary, 220),
+        "index_summary": vp.trim(summary or facts, 220),
         "summary": vp.trim(facts, 900),
         "root_cause": vp.trim(facts, 900),
         "vulnerable_code": code,
-        "patched_code": "See the vendor advisory or patch commit. No patched excerpt was published in the fetched source."
-        if code == NO_CODE else "See the vendor advisory or patch commit for the official fix.",
+        "patched_code": NO_PATCH if code == NO_CODE else "See the vendor advisory or patch commit for the official fix.",
         "code_lang": "text",
         "affected_versions": "See NVD / the vendor advisory.",
-        "impact": vp.trim(summary, 400),
+        "impact": vp.trim(summary or facts, 400),
         "fix": "Apply the vendor advisory or upgrade to a fixed release listed on NVD.",
         "detection": [
             "Watch vendor advisories and NVD for this CVE id.",
@@ -367,39 +269,6 @@ def grounded_cve(item, page):
         ],
         "sources_line": f"Source: [NVD - {cid}](https://nvd.nist.gov/vuln/detail/{cid})",
     }
-
-
-def summarise_with_model(writeups, cves, pages):
-    payload = {
-        "writeups": [{**{k: w.get(k) for k in (
-            "id", "kind", "title", "url", "published", "source", "author", "ghsa_id",
-            "h1_id", "cve_id", "severity", "cvss", "cwes", "packages", "summary") if w.get(k)},
-                      "page": pages.get(w.get("url") or "", "")} for w in writeups],
-        "cves": [{**{k: c.get(k) for k in (
-            "id", "cve_id", "title", "url", "published", "source", "in_kev", "ghsa_id",
-            "ghsa_url", "cvss", "cvss_vector", "severity", "cwes", "packages", "summary") if c.get(k)},
-                  "page": pages.get(c.get("url") or "", "")} for c in cves],
-        "vuln_classes": list(vp.CLASSES),
-    }
-    prompt = (
-        "Write vault notes from the fetched source pages. Rules:\n"
-        "- Use ONLY facts present in the candidate metadata or the fetched page text.\n"
-        "- NEVER invent code diffs, payloads, version numbers, CVSS scores, or exploit steps.\n"
-        "- If the source has no code, set steps / vulnerable_code / patched_code to a short note that the source did not publish code.\n"
-        "- vuln_class / vuln_classes must be from vuln_classes.\n"
-        "- Keep Telegram summaries under 280 characters.\n"
-        "Return JSON: {\"writeups\": [...selected.json writeup objects...], "
-        "\"cves\": [...selected.json CVE objects...], "
-        "\"ingest\": [{\"kind\",\"title\",\"url\",\"summary\",\"source\",\"cve_id\",\"ghsa_id\",\"h1_id\",\"severity\",\"published\"}]}\n"
-        "Write-up objects need: short_title, title, source, vuln_class, tldr, technique, steps, why, takeaways.\n"
-        "CVE objects need: cve_id, short_title, affected_software, vuln_classes, summary, root_cause, "
-        "vulnerable_code, patched_code, affected_versions, impact, fix, detection.\n\n"
-        + json.dumps(payload, ensure_ascii=False)
-    )
-    return chat_json([
-        {"role": "system", "content": "You write grounded security notes. Never invent facts or code. JSON only."},
-        {"role": "user", "content": prompt},
-    ])
 
 
 def ingest_from_writeups(writeups, date):
@@ -427,87 +296,29 @@ def strip_internal(sel):
     return out
 
 
-def validate_selected(sel):
-    return vp.validate_selection(sel, vault=".")
-
-
-def curate(cands, *, mode=None, n_writeups=WRITEUP_TARGET, n_cves=CVE_TARGET):
-    mode = (mode or os.environ.get("CURATE_MODE") or "auto").lower()
+def curate(cands, *, n_writeups=WRITEUP_TARGET, n_cves=CVE_TARGET, fetch=None):
+    fetch = fetch or fetch_raw
     date = cands.get("date") or vp.today().isoformat()
-    used = "heuristic"
-    writeups = cves = None
-    if mode in ("auto", "models"):
-        try:
-            writeups, cves = pick_with_model(cands, n_writeups, n_cves)
-            used = "models"
-        except Exception as e:
-            if mode == "models":
-                raise
-            log(f"GitHub Models selection unavailable ({e}); using ranked candidates")
-    if writeups is None:
-        writeups, cves = pick_heuristic(cands, n_writeups, n_cves)
+    writeups = pick_writeups(cands, n_writeups)
+    cves = pick_cves(cands, n_cves)
 
     pages = {}
     for item in list(writeups) + list(cves):
-        url = item.get("url")
-        if url and url not in pages:
-            pages[url] = fetch_page(url)
-            if item.get("ghsa_url") and item["ghsa_url"] not in pages:
-                pages[item["ghsa_url"]] = fetch_page(item["ghsa_url"])
+        for url in (item.get("url"), item.get("ghsa_url")):
+            if url and url not in pages:
+                pages[url] = fetch(url)
 
-    selected = None
-    model_ingest = None
-    if used == "models":
-        try:
-            selected = summarise_with_model(writeups, cves, pages)
-            selected["date"] = date
-            if isinstance(selected.get("ingest"), list):
-                model_ingest = selected.get("ingest")
-        except Exception as e:
-            if mode == "models":
-                raise
-            log(f"GitHub Models summarisation unavailable ({e}); writing grounded extractive notes")
-            used = "heuristic"
-            selected = None
-    if selected is None:
-        selected = {
-            "date": date,
-            "writeups": [grounded_writeup(w, pages.get(w.get("url") or "", "")) for w in writeups],
-            "cves": [grounded_cve(c, pages.get(c.get("url") or "", "") or pages.get(c.get("ghsa_url") or "", ""))
-                     for c in cves],
-        }
-
-    # Drop model items that fail validation rather than publishing invented junk.
-    cleaned_w, cleaned_c = [], []
-    for w in selected.get("writeups") or []:
-        trial = {"writeups": [w], "cves": []}
-        if not vp.validate_selection(trial, vault="."):
-            cleaned_w.append(w)
-        else:
-            log("dropping invalid write-up from model output:", w.get("short_title") or w.get("title"))
-    for c in selected.get("cves") or []:
-        trial = {"writeups": [], "cves": [c]}
-        if not vp.validate_selection(trial, vault="."):
-            cleaned_c.append(c)
-        else:
-            log("dropping invalid CVE from model output:", c.get("cve_id"))
-    if not cleaned_w and writeups:
-        cleaned_w = [grounded_writeup(w, pages.get(w.get("url") or "", "")) for w in writeups]
-        used = "heuristic"
-    if not cleaned_c and cves:
-        cleaned_c = [grounded_cve(c, pages.get(c.get("url") or "", "")) for c in cves]
-        used = "heuristic"
-
-    selected = {"date": date, "writeups": cleaned_w, "cves": cleaned_c, "curate_mode": used}
-    public = strip_internal(selected)
-    if model_ingest:
-        ingest_doc = {"date": date, "items": model_ingest}
-    else:
-        ingest_doc = ingest_from_writeups(cleaned_w, date)
-    errs = validate_selected(public)
+    rendered_w = [template_writeup(w, pages.get(w.get("url") or "", "")) for w in writeups]
+    rendered_c = [
+        template_cve(c, pages.get(c.get("url") or "", "") or pages.get(c.get("ghsa_url") or "", ""))
+        for c in cves
+    ]
+    public = strip_internal({"date": date, "writeups": rendered_w, "cves": rendered_c})
+    ingest = ingest_from_writeups(rendered_w, date)
+    errs = vp.validate_selection(public, vault=".")
     if errs:
         raise RuntimeError("selected.json failed validation: " + "; ".join(errs[:8]))
-    return public, ingest_doc, used
+    return public, ingest
 
 
 def main():
@@ -515,18 +326,17 @@ def main():
     ap.add_argument("--input", default=os.path.join(vp.HERE, "candidates.json"))
     ap.add_argument("--selected", default=os.path.join(vp.HERE, "selected.json"))
     ap.add_argument("--ingest", default=os.path.join(vp.HERE, "ingest.json"))
-    ap.add_argument("--mode", choices=("auto", "models", "heuristic"), default=None)
     ap.add_argument("--max-writeups", type=int, default=WRITEUP_TARGET)
     ap.add_argument("--max-cves", type=int, default=CVE_TARGET)
     ap.add_argument("--dry-run", action="store_true", help="write outputs only; no side effects beyond local files")
     args = ap.parse_args()
     cands = json.load(open(args.input, encoding="utf-8"))
-    selected, ingest, used = curate(cands, mode=args.mode, n_writeups=args.max_writeups, n_cves=args.max_cves)
+    selected, ingest = curate(cands, n_writeups=args.max_writeups, n_cves=args.max_cves)
     with open(args.selected, "w", encoding="utf-8") as f:
         json.dump(selected, f, ensure_ascii=False, indent=1)
     with open(args.ingest, "w", encoding="utf-8") as f:
         json.dump(ingest, f, ensure_ascii=False, indent=1)
-    print(f"curate: mode={used} writeups={len(selected['writeups'])} cves={len(selected['cves'])} "
+    print(f"curate: writeups={len(selected['writeups'])} cves={len(selected['cves'])} "
           f"ingest={len(ingest.get('items') or [])} dry_run={bool(args.dry_run)}")
     print(f"wrote {args.selected} and {args.ingest}")
     return 0
