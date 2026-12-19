@@ -10,6 +10,7 @@ import { digestMessage } from './format.js';
 import { wantsAlert, DIGEST_PERIOD_S } from './filters.js';
 import { isGone, setActive } from './chats.js';
 import { LOCALES } from './i18n.js';
+import { writeupsBetween, wantsWriteup } from './writeups.js';
 
 const BATCH = 10;
 
@@ -45,10 +46,11 @@ export async function sendDigests(deadline) {
     const items = (await sentBetween(from, now))
       .filter(({ cve, kinds }) => kinds.some((k) => wantsAlert(chat, k, cve)))
       .sort(order);
-    if (items.length) {
+    const notes = (await writeupsBetween(from, now)).filter((w) => wantsWriteup(chat, w));
+    if (items.length || notes.length) {
       const locale = LOCALES.includes(chat.locale) ? chat.locale : 'en';
       try {
-        await api.sendMessage({ chat_id: chat.id, ...digestMessage(items, chat.mode, locale), parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
+        await api.sendMessage({ chat_id: chat.id, ...digestMessage(items, chat.mode, locale, notes), parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
         sent++;
       } catch (e) {
         if (e?.parameters?.retry_after) break; // rate limited: due again next run

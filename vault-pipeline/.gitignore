@@ -1,0 +1,7 @@
+.vault/
+candidates.json
+selected.json
+ingest.json
+preview/
+__pycache__/
+*.pyc

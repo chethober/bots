@@ -8,9 +8,9 @@ name: chsbrbot CI/CD
 on:
   push:
     branches: [main]
-    paths: ['chsbrbot/**', '.github/workflows/chsbrbot-ci.yml']
+    paths: ['chsbrbot/**', 'vault-pipeline/**', '.github/workflows/chsbrbot-ci.yml', '.github/workflows/chsbrbot-vault.yml']
   pull_request:
-    paths: ['chsbrbot/**', '.github/workflows/chsbrbot-ci.yml']
+    paths: ['chsbrbot/**', 'vault-pipeline/**', '.github/workflows/chsbrbot-ci.yml', '.github/workflows/chsbrbot-vault.yml']
   workflow_dispatch:
 
 jobs:
@@ -32,6 +32,11 @@ jobs:
       - run: cp hub_secrets.example.js tgcloud/lib/hub_secrets.js
       - run: cp secrets.example.js tgcloud/lib/secrets.js
       - run: npm test
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -W ignore -m unittest vault-pipeline/tests/test_pipeline.py -v
+        working-directory: .
 
   deploy:
     needs: test

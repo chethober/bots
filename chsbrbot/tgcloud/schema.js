@@ -116,3 +116,26 @@ export const hubCommands = table('hub_commands', {
   id: text('id').primaryKey(),
   at: integer('at').notNull(),
 });
+
+// Curated daily write-ups and advisories ingested by the vault pipeline
+// (endpoints/ingest.js). They are not pushed as instant alerts; daily and
+// weekly digests list the ones ingested since the chat's last digest.
+// `key` is the dedupe id: ghsa:…, h1:… or url:…
+export const writeups = table('writeups', {
+  id:         integer('id').primaryKey({ autoIncrement: true }),
+  key:        text('key').notNull(),
+  kind:       text('kind').notNull(),
+  title:      text('title').notNull(),
+  url:        text('url').notNull(),
+  summary:    text('summary'),
+  source:     text('source'),
+  cveId:      text('cve_id'),
+  ghsaId:     text('ghsa_id'),
+  h1Id:       text('h1_id'),
+  severity:   text('severity'),
+  published:  text('published'),
+  ingestedAt: integer('ingested_at').notNull(),
+}, (t) => ({
+  key:      uniqueIndex('idx_writeups_key').on(t.key),
+  ingested: index('idx_writeups_ingested').on(t.ingestedAt),
+}));
