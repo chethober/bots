@@ -125,7 +125,7 @@ The workflows read these repository secrets:
 | every bot | `<BOT>_TGCLOUD_TOKEN`, the bot's tgcloud project token (e.g. `CHTHVPNBOT_TGCLOUD_TOKEN`) |
 | every bot | `CHTH_HUB_URL` and `<BOT>_HUB_SECRET` for hub reporting (both optional) |
 | every bot | `CHTH_ADMIN_IDS` — JSON array of shared CHTH admin Telegram ids (optional; defaults to the merged list) |
-| `chsbrbot` | `CHSBRBOT_NVD_API_KEY`, `CHSBRBOT_GITHUB_TOKEN` (both optional) |
+| `chsbrbot` | `CHSBRBOT_NVD_API_KEY`, `CHSBRBOT_GITHUB_TOKEN` (both optional); daily vault notes also use `NOTES_TOKEN` (optional fine-grained PAT for `chethober/Notes`) |
 | `chthgamesbot` | `CHTHGAMESBOT_BUTTON_SECRET`, `CHTHGAMESBOT_ADMIN_IDS` (a JSON array; prefer `CHTH_ADMIN_IDS`) |
 | `chthgpbot` | nothing beyond the shared ones. Until `CHTHGPBOT_TGCLOUD_TOKEN` is set its deploy and tick workflows only print a notice (no deploy, no release) |
 | `chththcbot` | `CHTHTHCBOT_ID_SECRET` (the signing secret shared with CHTH ID) and `CHTH_ID_URL` (defaults to `https://id.chth.wtf`), both optional. Until `CHTHTHCBOT_TGCLOUD_TOKEN` is set its deploy workflow only prints a notice (no deploy, no release); the tick workflow is manual only. See [`chththcbot/README.md`](chththcbot/README.md) |

@@ -127,19 +127,40 @@ export function alertMessage(cve, kind, signals, locale) {
 }
 
 const DIGEST_MAX = 20;
+const DIGEST_WRITEUPS_MAX = 10;
 
 // A daily or weekly digest. `items` are { cve, kinds } (kinds: 'new' and/or
-// 'trending'), most important first.
-export function digestMessage(items, mode, locale) {
-  const lines = [t(locale, mode === 'weekly' ? 'digest_weekly' : 'digest_daily', { n: items.length }), ''];
-  for (const { cve, kinds } of items.slice(0, DIGEST_MAX)) {
-    const hot = kinds.includes('trending') ? ' 🔥' : '';
-    lines.push(`${severityEmoji(cve.severity)} <a href="${deepLink(cve.id)}">${cve.id}</a> · ${esc(badge(cve, locale))}${hot}`);
-    const about = cve.description || cve.software?.[0];
-    if (about) lines.push(esc(cut(about, 100)));
-    lines.push('');
+// 'trending'), most important first. `writeups` are curated notes ingested
+// since the last digest; they never go out as instant alerts.
+export function digestMessage(items, mode, locale, writeups = []) {
+  const lines = [];
+  if (items.length) {
+    lines.push(t(locale, mode === 'weekly' ? 'digest_weekly' : 'digest_daily', { n: items.length }), '');
+    for (const { cve, kinds } of items.slice(0, DIGEST_MAX)) {
+      const hot = kinds.includes('trending') ? ' 🔥' : '';
+      lines.push(`${severityEmoji(cve.severity)} <a href="${deepLink(cve.id)}">${cve.id}</a> · ${esc(badge(cve, locale))}${hot}`);
+      const about = cve.description || cve.software?.[0];
+      if (about) lines.push(esc(cut(about, 100)));
+      lines.push('');
+    }
+    if (items.length > DIGEST_MAX) lines.push(`<i>${t(locale, 'lbl_more', { n: items.length - DIGEST_MAX })}</i>`);
+  } else if (!writeups.length) {
+    lines.push(t(locale, mode === 'weekly' ? 'digest_weekly' : 'digest_daily', { n: 0 }), '');
   }
-  if (items.length > DIGEST_MAX) lines.push(`<i>${t(locale, 'lbl_more', { n: items.length - DIGEST_MAX })}</i>`);
+  if (writeups.length) {
+    if (lines.length) lines.push('');
+    lines.push(t(locale, 'digest_writeups', { n: writeups.length }), '');
+    for (const w of writeups.slice(0, DIGEST_WRITEUPS_MAX)) {
+      const label = w.cveId ? `${w.title} (${w.cveId})` : w.title;
+      lines.push(`📝 <a href="${esc(w.url)}">${esc(cut(label || w.url, 90))}</a>`);
+      if (w.source) lines.push(`<i>${esc(w.source)}</i>`);
+      if (w.summary) lines.push(esc(cut(w.summary, 140)));
+      lines.push('');
+    }
+    if (writeups.length > DIGEST_WRITEUPS_MAX) {
+      lines.push(`<i>${t(locale, 'lbl_more', { n: writeups.length - DIGEST_WRITEUPS_MAX })}</i>`);
+    }
+  }
   return { text: lines.join('\n').trimEnd() };
 }
 

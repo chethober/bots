@@ -1,0 +1,144 @@
+# Daily security write-ups and CVEs: fetch public sources, rank and template
+# the notes, publish to chethober/Notes when NOTES_TOKEN is set, and ingest
+# digest items into chsbrbot. No instant Telegram pushes: write-ups appear
+# in the bot's daily/weekly digest. Curation is deterministic; no LLM.
+#
+# Needs CHSBRBOT_TGCLOUD_TOKEN to ingest. NOTES_TOKEN is optional: without it
+# the Notes clone/publish is skipped and the rest of the run still happens.
+name: chsbrbot vault
+
+on:
+  schedule:
+    - cron: '30 5 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Fetch, curate and render without pushing Notes or ingesting into chsbrbot
+        type: boolean
+        default: true
+
+concurrency:
+  group: chsbrbot-vault
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  vault:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      NOTES_TOKEN: ${{ secrets.NOTES_TOKEN }}
+      VAULT_DIR: ${{ github.workspace }}/vault-pipeline/.vault
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: chsbrbot/package-lock.json
+
+      - name: Decide dry-run
+        id: flags
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "dry_run=${{ inputs.dry_run }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "dry_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Clone Notes vault
+        id: vault
+        run: |
+          if [ -z "$NOTES_TOKEN" ]; then
+            echo "NOTES_TOKEN is unset; skipping chethober/Notes clone and publish."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, "vault-pipeline")
+          import vault_pipeline as vp
+          print(vp.sync_vault(os.environ["VAULT_DIR"]))
+          PY
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch candidates
+        run: |
+          extra=()
+          if [ "${{ steps.vault.outputs.ready }}" != "true" ]; then
+            extra+=(--allow-missing-vault --no-pull)
+          fi
+          python3 vault-pipeline/vault_pipeline.py --vault "$VAULT_DIR" fetch \
+            --output vault-pipeline/candidates.json --days 7 --max-writeups 20 --max-cves 14 \
+            "${extra[@]}"
+
+      - name: Curate with ranking and templates
+        env:
+          DRY_RUN: ${{ steps.flags.outputs.dry_run }}
+        run: |
+          extra=()
+          if [ "$DRY_RUN" = "true" ]; then extra+=(--dry-run); fi
+          python3 vault-pipeline/curate.py \
+            --input vault-pipeline/candidates.json \
+            --selected vault-pipeline/selected.json \
+            --ingest vault-pipeline/ingest.json \
+            "${extra[@]}"
+
+      - name: Publish notes
+        run: |
+          if [ "${{ steps.vault.outputs.ready }}" != "true" ]; then
+            echo "NOTES_TOKEN is unset; skipping vault publish."
+            exit 0
+          fi
+          if [ "${{ steps.flags.outputs.dry_run }}" = "true" ]; then
+            python3 vault-pipeline/vault_pipeline.py --vault "$VAULT_DIR" publish \
+              --input vault-pipeline/selected.json --dry-run --preview-dir vault-pipeline/preview
+          else
+            python3 vault-pipeline/vault_pipeline.py --vault "$VAULT_DIR" publish \
+              --input vault-pipeline/selected.json
+          fi
+
+      - name: Upload dry-run preview
+        if: steps.flags.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vault-preview
+          path: |
+            vault-pipeline/candidates.json
+            vault-pipeline/selected.json
+            vault-pipeline/ingest.json
+            vault-pipeline/preview
+          if-no-files-found: warn
+
+      - name: Ingest write-ups into chsbrbot
+        if: steps.flags.outputs.dry_run != 'true'
+        working-directory: chsbrbot
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.CHSBRBOT_TGCLOUD_TOKEN }}
+          HUB_URL: ${{ secrets.CHTH_HUB_URL }}
+          HUB_SECRET: ${{ secrets.CHSBRBOT_HUB_SECRET }}
+          HUB_SOURCE: chsbrbot
+          ADMIN_IDS: ${{ secrets.CHTH_ADMIN_IDS }}
+          NVD_API_KEY: ${{ secrets.CHSBRBOT_NVD_API_KEY }}
+          GH_POC_TOKEN: ${{ secrets.CHSBRBOT_GITHUB_TOKEN }}
+        run: |
+          if [ -z "$TGCLOUD_TOKEN" ]; then
+            echo "::error::Set the CHSBRBOT_TGCLOUD_TOKEN repository secret"
+            exit 1
+          fi
+          npm ci
+          node -e 'const s = (k) => JSON.stringify(process.env[k] ?? "");
+            const admins = process.env.ADMIN_IDS || "[6330862227,8028710032]";
+            JSON.parse(admins);
+            require("fs").writeFileSync("tgcloud/lib/hub_secrets.js",
+              `export const HUB_URL = ${s("HUB_URL")};\nexport const HUB_SECRET = ${s("HUB_SECRET")};\nexport const HUB_SOURCE = ${s("HUB_SOURCE")};\nexport const ADMIN_IDS = ${admins};\n`)'
+          node -e 'const s = (k) => JSON.stringify(process.env[k] ?? "");
+            require("fs").writeFileSync("tgcloud/lib/secrets.js",
+              `export const NVD_API_KEY = ${s("NVD_API_KEY")};\nexport const GITHUB_TOKEN = ${s("GH_POC_TOKEN")};\n`)'
+          npx tgcloud run endpoints/ingest "$(cat ../vault-pipeline/ingest.json)"

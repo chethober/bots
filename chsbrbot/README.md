@@ -38,6 +38,9 @@ The interface follows the [shared style](../README.md#how-they-work): buttons on
 - **Follow a CVE:** 🔔 Follow on a CVE card sends an update when the CVE gets (or changes) its CVSS score, lands in
   CISA KEV, or gets a public exploit (up to 50 per user). Followed CVEs are looked up on NVD again every 12 hours
   with the requests a run has left.
+- **Daily write-ups:** the vault pipeline ingests curated technical write-ups and GHSA/HackerOne items the NVD/KEV
+  ticker does not already cover. They are never pushed as instant alerts; chats on a daily or weekly digest see them
+  under the CVE list.
 - **Search:** in the private chat, type a product, vendor, bug type or CVE id. The 🆕 Latest, 🔥 Trending and
   ⚡ Categories buttons open lists, and a CVE opens as a card with its bug types, affected products, CVSS vector,
   KEV status and exploit links.
@@ -92,7 +95,7 @@ in this repo's history before the tgcloud port.
 ## Tests
 
 ```sh
-npm test      # renders real NVD records in every language and checks Telegram's limits; tests the alert filters and follow updates
+npm test      # renders real NVD records in every language and checks Telegram's limits; tests the alert filters, follow updates and write-up ingest
 ```
 
 ## How it works
@@ -108,22 +111,22 @@ amount of work and leaves the rest for the next one ([`lib/scheduler.js`](tgclou
 5. look followed CVEs up on NVD again, with the requests left;
 6. deliver queued alerts chat by chat, skipping chats whose filters leave the alert out or that get digests. Each alert remembers the last chat it reached, so delivery picks up where the last run stopped;
 7. send updates on followed CVEs;
-8. send the daily and weekly digests that are due.
+8. send the daily and weekly digests that are due, including write-ups ingested since the last digest.
 
 Without an NVD API key, NVD allows 5 requests per 30 s, so a run makes at most 3 NVD requests. With a key in
 `tgcloud/lib/secrets.js` it makes up to 20, which clears a backlog of trending CVEs faster.
 
 ```
 tgcloud/
-├── schema.js              tables: chats, cves, kev, alerts (the queue), follows, managers, settings
+├── schema.js              tables: chats, cves, kev, alerts (the queue), follows, managers, settings, writeups
 ├── handlers/              private chat (message), its buttons (callback_query), joining and leaving chats (my_chat_member)
-├── endpoints/             tick (the scheduler), setup (bot profile), importChats (switch-over)
+├── endpoints/             tick (the scheduler), setup (bot profile), importChats (switch-over), ingest (daily write-ups)
 └── lib/
     ├── scheduler.js       the eight steps above
     ├── nvd.js · feeds.js  NVD, CISA KEV, EPSS and GitHub
     ├── cves.js            the CVE store: lookups, search, lists
     ├── filters.js         each chat's alert level, watchlist and delivery
-    ├── digest.js · follows.js   daily and weekly digests, followed CVEs
+    ├── digest.js · follows.js · writeups.js   daily and weekly digests, followed CVEs, ingested write-ups
     ├── managers.js        who may change a group's or channel's settings
     ├── input.js           questions answered by the next message
     ├── views.js · format.js · strings.js   screens, cards and alerts, translated texts

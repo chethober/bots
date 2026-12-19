@@ -221,6 +221,10 @@ const strings = {
   mode_set_weekly: { en: '🗞 First digest in 7 days', fa: '🗞 اولین خلاصه ۷ روز دیگر', ar: '🗞 أول ملخص بعد 7 أيام', ru: '🗞 Первый дайджест через 7 дней', es: '🗞 Primer resumen en 7 días' },
   digest_daily: { en: '📰 <b>Daily digest</b> · CVEs: {n}', fa: '📰 <b>خلاصهٔ روزانه</b> · CVEها: {n}', ar: '📰 <b>الملخص اليومي</b> · الثغرات: {n}', ru: '📰 <b>Дайджест за день</b> · CVE: {n}', es: '📰 <b>Resumen diario</b> · CVE: {n}' },
   digest_weekly: { en: '🗞 <b>Weekly digest</b> · CVEs: {n}', fa: '🗞 <b>خلاصهٔ هفتگی</b> · CVEها: {n}', ar: '🗞 <b>الملخص الأسبوعي</b> · الثغرات: {n}', ru: '🗞 <b>Дайджест за неделю</b> · CVE: {n}', es: '🗞 <b>Resumen semanal</b> · CVE: {n}' },
+  digest_writeups: {
+    en: '📝 <b>Write-ups</b> · {n}', fa: '📝 <b>رایت‌آپ‌ها</b> · {n}', ar: '📝 <b>التقارير</b> · {n}',
+    ru: '📝 <b>Разборы</b> · {n}', es: '📝 <b>Informes técnicos</b> · {n}',
+  },
   btn_follow: { en: '🔔 Follow', fa: '🔔 دنبال کردن', ar: '🔔 متابعة', ru: '🔔 Следить', es: '🔔 Seguir' },
   btn_unfollow: { en: '🔕 Unfollow', fa: '🔕 لغو دنبال کردن', ar: '🔕 إلغاء المتابعة', ru: '🔕 Не следить', es: '🔕 Dejar de seguir' },
   followed: {

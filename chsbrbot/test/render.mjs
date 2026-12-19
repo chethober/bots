@@ -75,6 +75,13 @@ for (const locale of LOCALES) {
       cve: { ...(i % 2 ? log4j : xz), id: `CVE-2026-${String(10000 + i)}` }, kinds: i % 3 ? ['new'] : ['new', 'trending'],
     })), 'weekly', locale),
     digestOne: digestMessage([{ cve: noScore, kinds: ['trending'] }], 'daily', locale),
+    digestWriteups: digestMessage([{ cve: xz, kinds: ['new'] }], 'daily', locale, [
+      { title: 'PortSwigger <SSRF> & more', url: 'https://portswigger.net/research/example', summary: 'Chained SSRF in a gateway.', source: 'PortSwigger Research' },
+      { title: 'H1 IDOR', url: 'https://hackerone.com/reports/1', summary: 'Invoice IDOR.', source: 'HackerOne', cveId: 'CVE-2026-10001' },
+    ]),
+    digestWriteupsOnly: digestMessage([], 'weekly', locale, [
+      { title: 'Assetnote cache poison', url: 'https://www.assetnote.io/resources/research/cache', summary: 'Cache key confusion.', source: 'Assetnote' },
+    ]),
     followScore: followUpdateMessage(xz.id, { score: null, kev: false, poc: false },
       { score: 9.8, severity: 'CRITICAL', kev: true, poc: true }, ['score', 'kev', 'poc'], locale),
     followRescore: followUpdateMessage(xz.id, { score: 7.5 }, { score: 9.8, severity: 'CRITICAL' }, ['score'], locale),
