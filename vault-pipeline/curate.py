@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic curation for the daily vault pipeline.
+"""Deterministic curation for the vault pipeline.
 
 Reads candidates.json from vault_pipeline.py fetch, ranks and selects
 ~10 write-ups and ~4–5 CVEs, fetches the chosen source pages, and writes
