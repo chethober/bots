@@ -111,6 +111,50 @@ class PipelineTests(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(tmp, "preview", "Articles", "2026-12-18 - Example SSRF write-up.md")))
             self.assertTrue(os.path.exists(os.path.join(tmp, "preview", "CVEs", "CVE-2026-10001.md")))
 
+    def test_publish_empty_selection_makes_no_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            mini_vault(vault)
+            selected = os.path.join(tmp, "selected.json")
+            with open(selected, "w", encoding="utf-8") as f:
+                json.dump({"date": "2026-12-20", "writeups": [], "cves": []}, f)
+            args = vp.argparse.Namespace(
+                vault=vault, input=selected, dry_run=False, no_pull=True, no_push=True,
+                date=None, message=None, show_diff=False, preview_dir=None,
+            )
+            self.assertEqual(vp.cmd_publish(args), 0)
+            _, log = vp.git(["log", "--oneline"], cwd=vault)
+            self.assertEqual(len(log.splitlines()), 1)
+            _, dirty = vp.git(["status", "--porcelain"], cwd=vault)
+            self.assertEqual(dirty, "")
+
+    def test_publish_skips_already_published_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = os.path.join(tmp, "vault")
+            mini_vault(vault)
+            selected = os.path.join(tmp, "selected.json")
+            payload = {"date": "2026-12-18", "writeups": [SAMPLE_WRITEUP], "cves": [SAMPLE_CVE]}
+            with open(selected, "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+            args = vp.argparse.Namespace(
+                vault=vault, input=selected, dry_run=False, no_pull=True, no_push=True,
+                date=None, message=None, show_diff=False, preview_dir=None,
+            )
+            self.assertEqual(vp.cmd_publish(args), 0)
+            _, first_log = vp.git(["log", "--oneline"], cwd=vault)
+            self.assertEqual(len(first_log.splitlines()), 2)
+            payload["date"] = "2026-12-20"
+            with open(selected, "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+            self.assertEqual(vp.cmd_publish(args), 0)
+            _, second_log = vp.git(["log", "--oneline"], cwd=vault)
+            self.assertEqual(second_log, first_log)
+            articles = [n for n in os.listdir(os.path.join(vault, "Articles")) if n.endswith(".md")]
+            self.assertEqual(sorted(articles), ["2026-12-18 - Example SSRF write-up.md", "Index.md"])
+            scan = vp.scan_vault(vault)
+            self.assertIn(vp.norm_url(SAMPLE_WRITEUP["source"]), scan["urls"])
+            self.assertIn("CVE-2026-10001", scan["cve_files"])
+
 
 class CurateTests(unittest.TestCase):
     def test_no_llm_client_remains(self):
@@ -171,6 +215,14 @@ class CurateTests(unittest.TestCase):
         self.assertIn("does not publish", selected["cves"][0]["vulnerable_code"])
         self.assertEqual(ingest["items"][0]["url"], "https://example.com/ssrf")
         self.assertNotIn("_kind", selected["writeups"][0])
+
+    def test_curate_empty_candidates(self):
+        selected, ingest = curate.curate(
+            {"date": "2026-12-20", "writeups": [], "cves": []}, fetch=lambda url: "",
+        )
+        self.assertEqual(selected, {"date": "2026-12-20", "writeups": [], "cves": []})
+        self.assertEqual(ingest, {"date": "2026-12-20", "items": []})
+        self.assertEqual(vp.validate_selection(selected, "."), [])
 
     def test_cli_dry_run_writes_outputs(self):
         cands = {

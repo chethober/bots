@@ -1,6 +1,6 @@
-# vault-pipeline — daily security notes for `chethober/Notes` and `@chsbrbot`
+# vault-pipeline — security notes for `chethober/Notes` and `@chsbrbot`
 
-GitHub Actions runs this every day (`.github/workflows/chsbrbot-vault.yml`). There is no external bot or agent runtime, and curation does not call an LLM.
+GitHub Actions runs this every 4 hours at minute 37 (`.github/workflows/chsbrbot-vault.yml`, cron `37 */4 * * *`). There is no external bot or agent runtime, and curation does not call an LLM. Fetch and publish skip notes already in `chethober/Notes`; ingest skips write-ups already stored in `chsbrbot`. A run with nothing new makes no Notes commit.
 
 | Step | What |
 |---|---|

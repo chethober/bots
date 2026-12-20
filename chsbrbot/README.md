@@ -38,7 +38,7 @@ The interface follows the [shared style](../README.md#how-they-work): buttons on
 - **Follow a CVE:** 🔔 Follow on a CVE card sends an update when the CVE gets (or changes) its CVSS score, lands in
   CISA KEV, or gets a public exploit (up to 50 per user). Followed CVEs are looked up on NVD again every 12 hours
   with the requests a run has left.
-- **Daily write-ups:** the vault pipeline ingests curated technical write-ups and GHSA/HackerOne items the NVD/KEV
+- **Write-ups:** every 4 hours the vault pipeline ingests curated technical write-ups and GHSA/HackerOne items the NVD/KEV
   ticker does not already cover. They are never pushed as instant alerts; chats on a daily or weekly digest see them
   under the CVE list.
 - **Search:** in the private chat, type a product, vendor, bug type or CVE id. The 🆕 Latest, 🔥 Trending and

@@ -1,7 +1,9 @@
-# Daily security write-ups and CVEs: fetch public sources, rank and template
-# the notes, publish to chethober/Notes when NOTES_TOKEN is set, and ingest
-# digest items into chsbrbot. No instant Telegram pushes: write-ups appear
-# in the bot's daily/weekly digest. Curation is deterministic; no LLM.
+# Security write-ups and CVEs every 4 hours (minute 37, off-peak): fetch public
+# sources, rank and template the notes, publish to chethober/Notes when
+# NOTES_TOKEN is set, and ingest digest items into chsbrbot. No instant
+# Telegram pushes: write-ups appear in the bot's daily/weekly digest.
+# Curation is deterministic; no LLM. Reruns skip notes already in the vault
+# and write-ups already stored in chsbrbot; empty runs make no Notes commit.
 #
 # Needs CHSBRBOT_TGCLOUD_TOKEN to ingest. NOTES_TOKEN is optional: without it
 # the Notes clone/publish is skipped and the rest of the run still happens.
@@ -9,7 +11,7 @@ name: chsbrbot vault
 
 on:
   schedule:
-    - cron: '30 5 * * *'
+    - cron: '37 */4 * * *'
   workflow_dispatch:
     inputs:
       dry_run:

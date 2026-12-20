@@ -37,6 +37,9 @@ assert.equal(parsed.rows.length, 2, 'duplicate keys in one batch collapse');
 assert.equal(parsed.errors.length, 1);
 assert.equal(parseIngest({ items: Array.from({ length: 21 }, (_, i) => ({ ...blog, url: `https://example.com/${i}` })) }).error,
   'at most 20 items');
+assert.deepEqual(parseIngest({ items: [] }).rows, []);
+assert.deepEqual(parseIngest({}).rows, []);
+assert.equal(parseIngest({ items: [] }).errors.length, 0);
 
 assert.ok(tickerCovers('advisory', 'CVE-2026-10001', new Set(['CVE-2026-10001'])));
 assert.ok(tickerCovers('hackerone', 'CVE-2026-10001', new Set(['CVE-2026-10001'])));

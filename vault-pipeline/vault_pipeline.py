@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Daily pipeline for Cheth's security vault (chethober/Notes).
+"""Pipeline for Cheth's security vault (chethober/Notes), run every 4 hours.
 
 Subcommands:
   fetch    pull vault, collect fresh candidates from public sources, dedupe, write compact candidates.json
@@ -1418,7 +1418,7 @@ def cmd_publish(args):
         for rel in changed:
             shutil.copy2(os.path.join(stage, rel), os.path.join(vault, rel))
         git(["add", "--"] + changed, cwd=vault)
-        msg = args.message or f"vault-pipeline: daily write-ups & CVEs {date}"
+        msg = args.message or f"vault-pipeline: write-ups & CVEs {date}"
         ident = []
         if git(["config", "user.name"], cwd=vault, check=False)[0] != 0:
             ident += ["-c", "user.name=github-actions[bot]"]
@@ -1463,7 +1463,7 @@ def cmd_verify(args):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Daily vault pipeline (fetch / publish / verify)")
+    ap = argparse.ArgumentParser(description="Vault pipeline (fetch / publish / verify)")
     ap.add_argument("--vault", default=DEFAULT_VAULT, help=f"vault path (default {DEFAULT_VAULT})")
     sp = ap.add_subparsers(dest="cmd", required=True)
     f = sp.add_parser("fetch", help="collect & dedupe candidates")
