@@ -53,7 +53,9 @@ const FETCH_SLACK_MS = 700;
 const nowSec = () => Math.floor(Date.now() / 1000);
 const timeLeft = (deadline) => deadline - Date.now();
 
-export async function runTick({ budgetMs = TICK_BUDGET_MS, maxSends = TICK_MAX_SENDS } = {}) {
+export async function runTick({
+  budgetMs = TICK_BUDGET_MS, maxSends = TICK_MAX_SENDS, skipPoll = false, skipTrending = false,
+} = {}) {
   const started = Date.now();
   const deadline = started + budgetMs;
   const report = { at: new Date(started).toISOString(), errors: [] };
@@ -62,15 +64,14 @@ export async function runTick({ budgetMs = TICK_BUDGET_MS, maxSends = TICK_MAX_S
     const seeding = !(await getSetting('seeded'));
     if (seeding) report.seeding = true;
     // NVD allows 5 requests per 30 s without a key, 50 with one. A 3 s tick
-    // cannot spend the old budget of 3 / 20 requests. The single unauthenticated
-    // request is reserved for enrich when a pending trending alert still needs
-    // an NVD lookup, so poll cannot starve that queue forever.
+    // cannot spend the old budget of 3 / 20 requests. Without a key the single
+    // request rotates among poll, enrich and follows so none of them starve.
     const nvd = { left: NVD_API_KEY ? 2 : 1, used: 0 };
-    const reserveEnrich = nvd.left <= 1 && await enrichNeedsNvd();
+    const owner = await chooseNvdOwner({ skipPoll });
     const inbound = [
       ['kev', () => refreshKev(started, deadline)],
-      ['poll', () => pollNew(started, nvd, seeding, deadline, reserveEnrich)],
-      ['trending', () => pollTrending(seeding, deadline)],
+      ['poll', () => pollNew(started, nvd, seeding, deadline, { skip: skipPoll, reserve: owner && owner !== 'poll' })],
+      ['trending', () => (skipTrending ? { skipped: true } : pollTrending(seeding, deadline))],
       ['enrich', () => enrich(nvd, deadline)],
       ['follows', () => refreshFollowed(nvd, deadline)],
     ];
@@ -105,7 +106,7 @@ export async function runTick({ budgetMs = TICK_BUDGET_MS, maxSends = TICK_MAX_S
     // Seeding ends only after a run that recorded everything without errors.
     if (seeding && complete && !report.poll?.partial) await saveSetting('seeded', String(started));
     report.nvd = nvd.used;
-    report.more = stillMore(report);
+    report.more = workRemains(report);
   } finally {
     await saveSetting('lock', '0');
   }
@@ -114,13 +115,34 @@ export async function runTick({ budgetMs = TICK_BUDGET_MS, maxSends = TICK_MAX_S
   return report;
 }
 
-function stillMore(report) {
-  if (report.deliver?.more || report.poll?.partial || report.trending?.deferred) return true;
+export function workRemains(report) {
+  if (!report.deliver || !report.updates || !report.digests) return true;
+  if (report.deliver?.more || report.poll?.partial || report.poll?.deferred || report.trending?.deferred) return true;
   if (report.updates?.more || report.digests?.more) return true;
-  if (typeof report.kev === 'string' && report.kev.includes('/')) return true;
+  if (report.kev === 'deferred' || (typeof report.kev === 'string' && report.kev.includes('/'))) return true;
   if (report.enrich?.pending && !report.enrich?.ready && report.nvd === 0) return true;
   if (report.enrich?.pending > (report.enrich?.ready ?? 0)) return true;
   return false;
+}
+
+async function followsNeedNvd() {
+  const stale = await db.all(sql`SELECT DISTINCT f.cve_id AS id FROM follows f
+    LEFT JOIN cves c ON c.id = f.cve_id
+    WHERE COALESCE(c.updated_at, 0) < ${nowSec() - 12 * 3600}
+    LIMIT 1`);
+  return stale.length > 0;
+}
+
+async function chooseNvdOwner({ skipPoll }) {
+  const owners = [];
+  if (!skipPoll) owners.push('poll');
+  if (await enrichNeedsNvd()) owners.push('enrich');
+  if (await followsNeedNvd()) owners.push('follows');
+  if (!owners.length) return null;
+  const last = (await getSetting('nvd_owner')) || '';
+  const next = owners.includes(last) ? owners[(owners.indexOf(last) + 1) % owners.length] : owners[0];
+  await saveSetting('nvd_owner', next);
+  return next;
 }
 
 async function enrichNeedsNvd() {
@@ -168,7 +190,8 @@ async function queue(rows) {
   return added.length;
 }
 
-async function pollNew(now, nvd, seeding, deadline, reserveEnrich = false) {
+async function pollNew(now, nvd, seeding, deadline, { skip = false, reserve = false } = {}) {
+  if (skip) return { skipped: true };
   // A partial window is resumed on the next tick: restarting from page 0 after
   // downtime would never finish once a tick can only spend one NVD request.
   let from = Number(await getSetting('nvd_win_from')) || 0;
@@ -186,9 +209,9 @@ async function pollNew(now, nvd, seeding, deadline, reserveEnrich = false) {
   let fetched = 0;
   let queued = 0;
   for (; ; start += TICK_NVD_PAGE) {
-    if (nvd.left <= 0 || (reserveEnrich && nvd.left <= 1) || timeLeft(deadline) < FETCH_SLACK_MS) {
+    if (nvd.left <= 0 || (reserve && nvd.left <= 1) || timeLeft(deadline) < FETCH_SLACK_MS) {
       await saveSetting('nvd_start', String(start));
-      return { fetched, queued, partial: true };
+      return { fetched, queued, partial: true, deferred: !!reserve };
     }
     nvd.left--;
     nvd.used++;

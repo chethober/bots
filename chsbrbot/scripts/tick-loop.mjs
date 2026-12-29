@@ -5,11 +5,16 @@
 //   node scripts/tick-loop.mjs
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  NVD_GAP_KEY_MS, NVD_GAP_MS, WORKFLOW_BUDGET_MS, WORKFLOW_MAX_SENDS, WORKFLOW_MAX_TICKS,
+  LOCK_WAIT_MS, NVD_GAP_KEY_MS, NVD_GAP_MS, WALL_TIMER_RETRIES,
+  WORKFLOW_BUDGET_MS, WORKFLOW_MAX_SENDS, WORKFLOW_MAX_TICKS,
 } from '../tgcloud/lib/runtime.js';
+
+const require = createRequire(import.meta.url);
+const JSON5 = require('json5');
 
 function hasNvdKey() {
   try {
@@ -19,13 +24,21 @@ function hasNvdKey() {
   }
 }
 
+export function stripAnsi(text) {
+  return String(text).replace(/\u001b\[[0-9;]*m/g, '');
+}
+
+// `tgcloud run` prints the return value with JSON5.stringify: unquoted keys,
+// single-quoted strings, optional ANSI, then a dim duration. It is not JSON.
 export function parseTickOutput(text) {
-  const lines = String(text).split('\n').map((l) => l.trim()).filter(Boolean);
+  const lines = stripAnsi(text).split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].replace(/^<\s*/, '');
-    const json = line.replace(/\s+\d+ms\s*$/, '');
-    if (!json.startsWith('{')) continue;
-    try { return JSON.parse(json); } catch { /* keep looking */ }
+    const line = lines[i].trim();
+    const m = /^<\s*(.*?)(?:\s+\d+ms)?$/.exec(line);
+    if (!m) continue;
+    const raw = m[1].trim();
+    if (!raw.startsWith('{')) continue;
+    try { return JSON5.parse(raw); } catch { /* keep looking */ }
   }
   return null;
 }
@@ -44,15 +57,25 @@ export function shouldContinue(report, state) {
   return !!report.more;
 }
 
-function runTick() {
+export function isWallTimerKill(text) {
+  return /Wall timer exceeded/i.test(stripAnsi(text));
+}
+
+export function deliveryFailed(report) {
+  if (!report) return false;
+  if (report.deliver?.retry) return true;
+  return (report.errors ?? []).some((e) => /^(deliver|updates|digests):/.test(e));
+}
+
+function runTick(input) {
   const started = Date.now();
-  const res = spawnSync('npx', ['tgcloud', 'run', 'endpoints/tick', '{}'], {
+  const res = spawnSync('npx', ['tgcloud', 'run', 'endpoints/tick', JSON5.stringify(input)], {
     encoding: 'utf8',
     env: process.env,
   });
   const out = `${res.stdout ?? ''}${res.stderr ?? ''}`;
   process.stdout.write(out);
-  return { res, report: parseTickOutput(out), elapsedMs: Date.now() - started };
+  return { res, out, report: parseTickOutput(out), elapsedMs: Date.now() - started };
 }
 
 function sleep(ms) {
@@ -70,22 +93,34 @@ async function main() {
   };
   let last = null;
   let failed = false;
+  let wallKills = 0;
+  let skipPoll = false;
+  let skipTrending = false;
   while (state.ticks < state.maxTicks && Date.now() < state.deadline && state.sends < state.maxSends) {
-    const { res, report, elapsedMs } = runTick();
+    const { res, out, report, elapsedMs } = runTick({ skipPoll, skipTrending });
     state.ticks++;
-    last = report;
     if (res.status !== 0 || !report) {
+      if (isWallTimerKill(out) && wallKills < WALL_TIMER_RETRIES) {
+        wallKills++;
+        console.error(`tick killed by the wall timer (${wallKills}/${WALL_TIMER_RETRIES}); retrying`);
+        sleep(LOCK_WAIT_MS);
+        continue;
+      }
       failed = true;
+      last = report;
       break;
     }
+    last = report;
     state.sends += report.deliver?.sent ?? 0;
+    if (report.poll && !report.poll.partial && !report.poll.skipped && !report.poll.deferred) skipPoll = true;
+    if (report.trending && !report.trending.deferred && !report.trending.skipped) skipTrending = true;
     if (report.errors?.length) console.error('tick errors:', report.errors.join('; '));
     if (!shouldContinue(report, state)) break;
     if (report.skipped) sleep(2000);
     else sleep(nvdWaitMs({ hasKey: hasNvdKey(), usedNvd: (report.nvd ?? 0) > 0, elapsedMs }));
   }
-  console.log(JSON.stringify({ ticks: state.ticks, sends: state.sends, last }, null, 0));
-  if (failed) process.exit(1);
+  console.log(JSON.stringify({ ticks: state.ticks, sends: state.sends, wallKills, last }, null, 0));
+  if (failed || deliveryFailed(last)) process.exit(1);
   if (last?.more && state.sends < state.maxSends && state.ticks >= state.maxTicks) {
     console.error('tick loop stopped with work remaining');
   }

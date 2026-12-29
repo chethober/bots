@@ -77,7 +77,7 @@ export async function followedIds(chatId, { limit, offset }) {
 // Scheduler: look up on NVD again the followed CVEs whose details are oldest,
 // using whatever NVD requests are left this run.
 export async function refreshFollowed(nvd, deadline = Infinity) {
-  if (nvd.left <= 0) return { refreshed: 0 };
+  if (nvd.left <= 0) return { refreshed: 0, skipped: true };
   const stale = await db.all(sql`SELECT DISTINCT f.cve_id AS id, COALESCE(c.updated_at, 0) AS at FROM follows f
     LEFT JOIN cves c ON c.id = f.cve_id
     WHERE COALESCE(c.updated_at, 0) < ${nowSec() - REFRESH_AFTER_S}

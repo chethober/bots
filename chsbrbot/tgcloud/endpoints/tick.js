@@ -10,5 +10,9 @@ export default async function (input, ctx) {
   if (ctx?.initData) throw new EndpointError('Not available', { code: 'FORBIDDEN' });
   // Return the report even when a step failed: progress is already saved, and
   // the workflow loop uses `more` / `errors` to decide whether to continue.
-  return runTick({ maxSends: Number(input?.maxSends) || TICK_MAX_SENDS });
+  return runTick({
+    maxSends: Number(input?.maxSends) || TICK_MAX_SENDS,
+    skipPoll: !!input?.skipPoll,
+    skipTrending: !!input?.skipTrending,
+  });
 }

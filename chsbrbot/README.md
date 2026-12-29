@@ -115,11 +115,12 @@ isolate after about 3 s, so the job loops bounded passes while work remains ([`s
 8. send the daily and weekly digests that are due, including write-ups ingested since the last digest.
 
 Without an NVD API key a pass makes at most 1 NVD request; with a key in `tgcloud/lib/secrets.js` it makes up to 2.
-If a pending trending alert still needs an NVD lookup, that request is reserved for enrich so poll cannot starve it.
-The loop waits between NVD requests to stay inside 5 requests / 30 s without a key. A partial NVD window is resumed
-on the next pass. The runtime has no `setTimeout`, so the scheduler does not pause between sends; a Telegram 429
-stops the pass and the next one continues from the saved cursor. A workflow run sends at most 160 alerts so a
-24 h lookback cannot flood every chat at once.
+That request rotates among poll, enrich and follows so none of them starve. After poll and trending finish, later
+passes in the same workflow run skip those fetches and spend the time on delivery. The loop waits between NVD
+requests to stay inside 5 requests / 30 s without a key. A partial NVD window is resumed on the next pass. The
+runtime has no `setTimeout`, so the scheduler does not pause between sends; a Telegram 429 stops the pass and the
+next one continues from the saved cursor. A workflow run sends at most 160 alerts so a 24 h lookback cannot flood
+every chat at once.
 
 Private-chat CVE widgets are sent when Telegram accepts them. Production currently answers `sendWidget` with
 `INPUT_MEDIA_WIDGET_NOT_ALLOWED` for general bots, so the same alert goes out as the text card and the rest of

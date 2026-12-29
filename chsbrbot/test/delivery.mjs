@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   BotApiError, dump, resetApi, resetStore, seed, sent, setChatMessageError, setWidgetError, apiCalls, setFetch,
 } from './sdk-memory.mjs';
-import { runTick } from '../tgcloud/lib/scheduler.js';
+import { runTick, workRemains } from '../tgcloud/lib/scheduler.js';
 import { sleep, canWait } from '../tgcloud/lib/runtime.js';
 import { signalsFor } from '../tgcloud/lib/signals.js';
 import { resetWidgets } from '../tgcloud/lib/widgets/index.js';
@@ -188,6 +188,7 @@ function baseState({ chats, alerts } = {}) {
     { key: 'seeded', value: String(now) },
     { key: 'kev_loaded', value: String(now) },
     { key: 'nvd_cursor', value: String(now - 3600_000) },
+    { key: 'nvd_owner', value: 'poll' },
   ]);
   let nvdCalls = 0;
   setFetch(async (url) => ({
@@ -217,6 +218,41 @@ function baseState({ chats, alerts } = {}) {
   assert.equal(nvdCalls, 1, 'the single NVD request is reserved for enrich');
   assert.equal(report.enrich?.ready, 1, 'pending trending alerts are not starved by poll');
   assert.equal(dump('alerts').find((a) => a.cveId === 'CVE-2026-3000')?.status, 'sent');
+}
+
+{
+  baseState({ alerts: [] });
+  seed('settings', [
+    { key: 'lock', value: '0' },
+    { key: 'seeded', value: String(now) },
+    { key: 'kev_loaded', value: String(now) },
+    { key: 'nvd_cursor', value: String(now) },
+    { key: 'nvd_owner', value: 'poll' },
+  ]);
+  seed('cves', [{ ...cve, updatedAt: Math.floor(now / 1000) - 13 * 3600 }]);
+  seed('follows', [{ id: 1, chatId: 11, cveId: cve.id, state: {}, checkedAt: 0, createdAt: 1 }]);
+  let nvdCalls = 0;
+  setFetch(async (url) => ({
+    ok: true,
+    status: 200,
+    async json() {
+      if (String(url).includes('nvd.nist.gov')) nvdCalls++;
+      return { vulnerabilities: [], totalResults: 0, items: [], data: [] };
+    },
+    async text() { return ''; },
+  }));
+  const report = await runTick({ budgetMs: 2000, maxSends: 8, skipPoll: true, skipTrending: true });
+  assert.equal(report.poll?.skipped, true, 'later passes skip poll once the window is done');
+  assert.equal(report.trending?.skipped, true);
+  assert.equal(nvdCalls, 1, 'the leftover NVD request goes to follows');
+  assert.equal(report.follows?.refreshed, 0);
+}
+
+{
+  assert.equal(workRemains({ kev: 'fresh', poll: { fetched: 10 } }), true, 'skipped outbound work keeps the loop going');
+  assert.equal(workRemains({
+    deliver: { sent: 0 }, updates: { checked: 0, sent: 0 }, digests: { due: 0, sent: 0 },
+  }), false);
 }
 
 console.log('ok: delivery without setTimeout, widget fallback, isolated failures, send cap');

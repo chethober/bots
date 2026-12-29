@@ -221,7 +221,14 @@ export const db = {
   async all(query) {
     const text = sqlText(query);
     if (/FROM alerts a/i.test(text) && /status = 'seeded'/i.test(text)) return [];
-    if (/FROM follows f/i.test(text)) return [];
+    if (/FROM follows f/i.test(text)) {
+      const follows = stores.get('follows') ?? [];
+      const cves = stores.get('cves') ?? [];
+      return follows.map((f) => {
+        const cve = cves.find((c) => c.id === f.cveId);
+        return { id: f.cveId, at: cve?.updatedAt ?? 0 };
+      }).filter((r) => r.at < Math.floor(Date.now() / 1000) - 12 * 3600);
+    }
     return [];
   },
   async get() { return undefined; },

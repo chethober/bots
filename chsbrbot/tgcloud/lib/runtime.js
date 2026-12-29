@@ -26,3 +26,5 @@ export const WORKFLOW_BUDGET_MS = 8 * 60_000;
 // NVD: 5 requests / 30 s without a key, 50 with one.
 export const NVD_GAP_MS = 6500;
 export const NVD_GAP_KEY_MS = 700;
+export const WALL_TIMER_RETRIES = 3;
+export const LOCK_WAIT_MS = 16_000;
