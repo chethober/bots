@@ -72,7 +72,12 @@ function markupOf(keyboard) {
 }
 
 function isUnsupported(e) {
-  return e instanceof BotApiError && (e.code === 404 || /method not found|not supported|WIDGET.*(DISABLED|NOT_ALLOWED)/i.test(e.description ?? ''));
+  return e instanceof BotApiError && (e.code === 404 || /method not found|not supported|WIDGET.*(DISABLED|NOT_ALLOWED)|INPUT_MEDIA_WIDGET_NOT_ALLOWED/i.test(e.description ?? ''));
+}
+
+// Tests turn widgets back on between cases; production isolates start enabled.
+export function resetWidgets() {
+  disabled = false;
 }
 
 // Sends `card.widget` to a private chat. → the sent Message, or null when the

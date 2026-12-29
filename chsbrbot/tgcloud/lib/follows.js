@@ -76,16 +76,17 @@ export async function followedIds(chatId, { limit, offset }) {
 
 // Scheduler: look up on NVD again the followed CVEs whose details are oldest,
 // using whatever NVD requests are left this run.
-export async function refreshFollowed(nvd) {
-  if (nvd.left <= 0) return { refreshed: 0 };
+export async function refreshFollowed(nvd, deadline = Infinity) {
+  if (nvd.left <= 0) return { refreshed: 0, skipped: true };
   const stale = await db.all(sql`SELECT DISTINCT f.cve_id AS id, COALESCE(c.updated_at, 0) AS at FROM follows f
     LEFT JOIN cves c ON c.id = f.cve_id
     WHERE COALESCE(c.updated_at, 0) < ${nowSec() - REFRESH_AFTER_S}
     ORDER BY at LIMIT ${nvd.left}`);
   let refreshed = 0;
   for (const { id } of stale) {
-    if (nvd.left <= 0) break;
+    if (nvd.left <= 0 || Date.now() > deadline) break;
     nvd.left--;
+    nvd.used = (nvd.used ?? 0) + 1;
     const cve = await lookup(id).catch((e) => {
       console.warn('NVD lookup failed', id, e.message);
       return null;
@@ -145,14 +146,16 @@ export async function notifyFollowers(deadline, localeOf) {
     } catch (e) {
       if (e?.parameters?.retry_after) break; // rate limited: the rest wait for the next run
       console.warn('follow update not sent to', f.chatId, e.description ?? e.message);
-      // The chat is gone: drop its follows. Any other failure: drop this update.
+      // The chat is gone: drop its follows. A transient failure keeps the old
+      // state so the next run retries instead of dropping the update.
       if (isGone(e)) {
         await db.delete(follows).where(eq(follows.chatId, f.chatId)).run();
         continue;
       }
+      if (!(e?.code >= 400 && e?.code < 500)) break;
     }
     await db.update(follows).set({ state: now, checkedAt: nowSec() }).where(eq(follows.id, f.id)).run();
   }
   if (quiet.length) await db.update(follows).set({ checkedAt: nowSec() }).where(inArray(follows.id, quiet)).run();
-  return { checked: rows.length, sent };
+  return { checked: rows.length, sent, more: rows.length === CHECK_BATCH };
 }

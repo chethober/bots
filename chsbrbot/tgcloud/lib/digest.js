@@ -56,9 +56,10 @@ export async function sendDigests(deadline) {
         if (e?.parameters?.retry_after) break; // rate limited: due again next run
         console.warn('digest not sent to', chat.id, e.description ?? e.message);
         if (isGone(e)) await setActive(chat.id, false);
+        else if (!(e?.code >= 400 && e?.code < 500)) break; // transient: keep digestAt
       }
     }
     await db.update(chats).set({ digestAt: now }).where(eq(chats.id, chat.id)).run();
   }
-  return { due: due.length, sent };
+  return { due: due.length, sent, more: due.length === BATCH };
 }

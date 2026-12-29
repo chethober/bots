@@ -13,8 +13,6 @@ import { and, eq, inArray } from 'sdk/db';
 import { alerts, kev } from '../schema.js';
 import { epssScores } from './feeds.js';
 
-const LIVE_WAIT_MS = 2500;
-
 // → Map of id → { kev, epss, pocAt }.
 export async function signalsFor(ids, { live = false } = {}) {
   const out = new Map(ids.map((id) => [id, { kev: null, epss: null, pocAt: null }]));
@@ -32,10 +30,12 @@ export async function signalsFor(ids, { live = false } = {}) {
     if (a.signals?.pocs?.length && a.status !== 'seeded') s.pocAt = a.createdAt;
   }
   const missing = ids.filter((id) => !out.get(id).epss);
-  if (live && missing.length) {
+  // Live EPSS is optional. The isolate has no setTimeout to bound the wait, and
+  // a hung FIRST request would push an interactive view past the 3 s wall timer.
+  if (live && missing.length && typeof setTimeout === 'function') {
     const scores = await Promise.race([
       epssScores(missing),
-      new Promise((resolve) => setTimeout(() => resolve({}), LIVE_WAIT_MS)),
+      new Promise((resolve) => setTimeout(() => resolve({}), 1200)),
     ]).catch((e) => {
       console.warn('EPSS failed:', e.message);
       return {};

@@ -1,7 +1,9 @@
 # Scheduler for the CVE bot (chsbrbot): Telegram Serverless has no cron, so this
-# runs one scheduler pass (fetch new CVEs, trending checks, alert delivery)
-# every 10 minutes. Needs the repository secret CHSBRBOT_TGCLOUD_TOKEN (the
-# bot's tgcloud project token). GitHub runs scheduled workflows only from the
+# runs scheduler passes (fetch new CVEs, trending checks, alert delivery).
+# GitHub often starts the schedule only a few times a day, and each tgcloud
+# isolate is killed after ~3 s, so the job loops bounded passes while work
+# remains. Needs the repository secret CHSBRBOT_TGCLOUD_TOKEN (the bot's
+# tgcloud project token). GitHub runs scheduled workflows only from the
 # default branch.
 name: chsbrbot tick
 
@@ -17,7 +19,7 @@ concurrency:
 jobs:
   tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: chsbrbot
@@ -52,6 +54,6 @@ jobs:
         env:
           NVD_API_KEY: ${{ secrets.CHSBRBOT_NVD_API_KEY }}
           GH_POC_TOKEN: ${{ secrets.CHSBRBOT_GITHUB_TOKEN }}
-      - run: npx tgcloud run endpoints/tick '{}'
+      - run: node scripts/tick-loop.mjs
         env:
           TGCLOUD_TOKEN: ${{ secrets.CHSBRBOT_TGCLOUD_TOKEN }}

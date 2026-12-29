@@ -9,12 +9,21 @@ import { GITHUB_TOKEN } from './config.js';
 const UA = 'chsbrbot/2.0 (Telegram CVE alerts; +https://github.com/chethober/bots)';
 const KEV_URL = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json';
 
-// Reload the whole KEV catalog (about 1,500 entries) into the `kev` table.
-// Resolves to the number of entries.
-export async function loadKev() {
+const KEV_SET = {
+  vendor: sql.raw('excluded.vendor'),
+  product: sql.raw('excluded.product'),
+  description: sql.raw('excluded.description'),
+  requiredAction: sql.raw('excluded.required_action'),
+  dueDate: sql.raw('excluded.due_date'),
+  dateAdded: sql.raw('excluded.date_added'),
+  cwes: sql.raw('excluded.cwes'),
+};
+
+// Fetch the CISA KEV catalog (about 1,500 entries). Does not write the table.
+export async function fetchKev() {
   const res = await fetch(KEV_URL, { headers: { 'User-Agent': UA } });
   if (!res.ok) throw new Error(`CISA KEV ${res.status}`);
-  const rows = ((await res.json()).vulnerabilities ?? [])
+  return ((await res.json()).vulnerabilities ?? [])
     .filter((v) => v?.cveID)
     .map((v) => ({
       cveId: v.cveID,
@@ -26,18 +35,23 @@ export async function loadKev() {
       dateAdded: v.dateAdded ?? null,
       cwes: v.cwes ?? [],
     }));
-  const set = {
-    vendor: sql.raw('excluded.vendor'),
-    product: sql.raw('excluded.product'),
-    description: sql.raw('excluded.description'),
-    requiredAction: sql.raw('excluded.required_action'),
-    dueDate: sql.raw('excluded.due_date'),
-    dateAdded: sql.raw('excluded.date_added'),
-    cwes: sql.raw('excluded.cwes'),
-  };
-  for (let i = 0; i < rows.length; i += 100) {
-    await db.insert(kev).values(rows.slice(i, i + 100)).onConflictDoUpdate({ target: kev.cveId, set }).run();
+}
+
+// Write KEV rows starting at `offset`. Stops at `deadline` so a tick can
+// finish the catalog on the next run. → { next, done, total }.
+export async function saveKev(rows, { offset = 0, deadline = Infinity, batch = 50 } = {}) {
+  let i = Math.max(0, offset);
+  for (; i < rows.length; i += batch) {
+    if (Date.now() > deadline) break;
+    await db.insert(kev).values(rows.slice(i, i + batch)).onConflictDoUpdate({ target: kev.cveId, set: KEV_SET }).run();
   }
+  return { next: Math.min(i, rows.length), done: i >= rows.length, total: rows.length };
+}
+
+// Reload the whole KEV catalog into the `kev` table. Resolves to the number of entries.
+export async function loadKev() {
+  const rows = await fetchKev();
+  await saveKev(rows);
   return rows.length;
 }
 

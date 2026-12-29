@@ -8,9 +8,9 @@ name: chsbrbot CI/CD
 on:
   push:
     branches: [main]
-    paths: ['chsbrbot/**', 'vault-pipeline/**', '.github/workflows/chsbrbot-ci.yml', '.github/workflows/chsbrbot-vault.yml']
+    paths: ['chsbrbot/**', 'vault-pipeline/**', '.github/workflows/chsbrbot-ci.yml', '.github/workflows/chsbrbot-vault.yml', '.github/workflows/chsbrbot-tick.yml']
   pull_request:
-    paths: ['chsbrbot/**', 'vault-pipeline/**', '.github/workflows/chsbrbot-ci.yml', '.github/workflows/chsbrbot-vault.yml']
+    paths: ['chsbrbot/**', 'vault-pipeline/**', '.github/workflows/chsbrbot-ci.yml', '.github/workflows/chsbrbot-vault.yml', '.github/workflows/chsbrbot-tick.yml']
   workflow_dispatch:
 
 jobs:
