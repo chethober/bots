@@ -1,18 +1,19 @@
 // One scheduler pass. Telegram Serverless has no cron: endpoints/tick.js runs
 // this and a GitHub Actions workflow calls it every ~10 minutes.
 //
-// The platform stops a run after ~30 s of wall time (and ~3 s of CPU), so the
-// work is split into steps that each fit, and whatever doesn't fit waits for
-// the next run:
-//   1. kev       reload the CISA KEV catalog, twice a day
-//   2. poll      fetch CVEs published since the last run from NVD; queue an
+// The platform kills a run after about 3 s of wall time, so each pass stays
+// inside TICK_BUDGET_MS and leaves the rest for the next run. Delivery of
+// already-queued alerts runs first, so a slow NVD or KEV fetch cannot starve
+// pending cards:
+//   1. deliver   send queued alerts chat by chat, until the time budget is used
+//   2. updates   tell chats about changes to the CVEs they follow
+//   3. digests   send the daily and weekly digests that are due
+//   4. kev       reload the CISA KEV catalog, twice a day, in chunks
+//   5. poll      fetch CVEs published since the last run from NVD; queue an
 //                alert for each one above MIN_CVSS
-//   3. trending  queue an alert for each new KEV entry or GitHub PoC
-//   4. enrich    fetch NVD details and EPSS scores for queued trending alerts
-//   5. follows   look followed CVEs up on NVD again with the requests left
-//   6. deliver   send queued alerts chat by chat, until the time budget is used
-//   7. updates   tell chats about changes to the CVEs they follow
-//   8. digests   send the daily and weekly digests that are due
+//   6. trending  queue an alert for each new KEV entry or GitHub PoC
+//   7. enrich    fetch NVD details and EPSS scores for queued trending alerts
+//   8. follows   look followed CVEs up on NVD again with the requests left
 //
 // The very first run records what is already out there as `seeded` instead of
 // sending it, so switching the bot over doesn't flood every chat.
@@ -23,7 +24,7 @@ import { alerts, chats, cves, kev } from '../schema.js';
 import { MIN_CVSS, KEV_DAYS, NVD_API_KEY } from './config.js';
 import { getSetting, saveSetting } from './settings.js';
 import { publishedBetween, lookup } from './nvd.js';
-import { loadKev, epssScores, githubPocs } from './feeds.js';
+import { fetchKev, saveKev, epssScores, githubPocs } from './feeds.js';
 import { saveCves, fromKev } from './cves.js';
 import { alertMessage, esc } from './format.js';
 import { isGone, migrate, setActive } from './chats.js';
@@ -34,6 +35,7 @@ import { sendDigests } from './digest.js';
 import { t } from './strings.js';
 import { cveWidget, tagLine } from './cvewidget.js';
 import { sendWidgetCard, isPrivateChat } from './widgets/index.js';
+import { sleep, canWait, TICK_BUDGET_MS, TICK_MAX_SENDS, TICK_NVD_PAGE } from './runtime.js';
 
 const KEV_EVERY_MS = 12 * 3600_000;
 const FIRST_LOOKBACK_MS = 2 * 3600_000; // first run, or after the cursor is lost
@@ -41,11 +43,16 @@ const MAX_LOOKBACK_MS = 24 * 3600_000; // after downtime, don't alert older CVEs
 const OVERLAP_MS = 15 * 60_000; // NVD can list a CVE a little after its publish time
 const LOCK_STALE_MS = 60_000;
 const MAX_TRIES = 3;
+const ENRICH_PENDING = 3;
+const ENRICH_BACKLOG = 2;
+const PACE_MS = 40;
+// Don't start a fetch that cannot finish before the platform's wall timer.
+const FETCH_SLACK_MS = 700;
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nowSec = () => Math.floor(Date.now() / 1000);
+const timeLeft = (deadline) => deadline - Date.now();
 
-export async function runTick({ budgetMs = 22_000, maxSends = 300 } = {}) {
+export async function runTick({ budgetMs = TICK_BUDGET_MS, maxSends = TICK_MAX_SENDS } = {}) {
   const started = Date.now();
   const deadline = started + budgetMs;
   const report = { at: new Date(started).toISOString(), errors: [] };
@@ -53,17 +60,33 @@ export async function runTick({ budgetMs = 22_000, maxSends = 300 } = {}) {
   try {
     const seeding = !(await getSetting('seeded'));
     if (seeding) report.seeding = true;
-    // NVD allows 5 requests per 30 s without a key, 50 with one.
-    const nvd = { left: NVD_API_KEY ? 20 : 3 };
-    const steps = [
-      ['kev', () => refreshKev(started)],
-      ['poll', () => pollNew(started, nvd, seeding)],
-      ['trending', () => pollTrending(seeding)],
-      ['enrich', () => enrich(nvd)],
-      ['follows', () => refreshFollowed(nvd)],
+    // Deliver first: a backlog must keep moving even when inbound fetches are slow.
+    const outbound = [
+      ['deliver', () => deliver(deadline, maxSends)],
+      ['updates', () => notifyFollowers(deadline, chatLocale)],
+      ['digests', () => sendDigests(deadline)],
+    ];
+    for (const [name, step] of outbound) {
+      if (Date.now() > deadline) break;
+      try {
+        report[name] = await step();
+      } catch (e) {
+        console.error(`tick ${name}:`, e);
+        report.errors.push(`${name}: ${e.message}`);
+      }
+    }
+    // NVD allows 5 requests per 30 s without a key, 50 with one. A 3 s tick
+    // cannot spend the old budget of 3 / 20 requests.
+    const nvd = { left: NVD_API_KEY ? 2 : 1 };
+    const inbound = [
+      ['kev', () => refreshKev(started, deadline)],
+      ['poll', () => pollNew(started, nvd, seeding, deadline)],
+      ['trending', () => pollTrending(seeding, deadline)],
+      ['enrich', () => enrich(nvd, deadline)],
+      ['follows', () => refreshFollowed(nvd, deadline)],
     ];
     let complete = true;
-    for (const [name, step] of steps) {
+    for (const [name, step] of inbound) {
       if (Date.now() > deadline) {
         complete = false;
         break;
@@ -78,20 +101,6 @@ export async function runTick({ budgetMs = 22_000, maxSends = 300 } = {}) {
     }
     // Seeding ends only after a run that recorded everything without errors.
     if (seeding && complete && !report.poll?.partial) await saveSetting('seeded', String(started));
-    const after = [
-      ['deliver', () => deliver(deadline, maxSends)],
-      ['updates', () => notifyFollowers(deadline, chatLocale)],
-      ['digests', () => sendDigests(deadline)],
-    ];
-    for (const [name, step] of after) {
-      if (Date.now() > deadline) break;
-      try {
-        report[name] = await step();
-      } catch (e) {
-        console.error(`tick ${name}:`, e);
-        report.errors.push(`${name}: ${e.message}`);
-      }
-    }
   } finally {
     await saveSetting('lock', '0');
   }
@@ -112,12 +121,20 @@ async function lock(now) {
   return res.rowsAffected === 1;
 }
 
-async function refreshKev(now) {
+async function refreshKev(now, deadline) {
   const last = Number(await getSetting('kev_loaded')) || 0;
-  if (now - last < KEV_EVERY_MS) return 'fresh';
-  const n = await loadKev();
+  const offset = Number(await getSetting('kev_offset')) || 0;
+  if (!offset && now - last < KEV_EVERY_MS) return 'fresh';
+  if (timeLeft(deadline) < FETCH_SLACK_MS + 400) return 'deferred';
+  const rows = await fetchKev();
+  const saved = await saveKev(rows, { offset, deadline: deadline - 200 });
+  if (!saved.done) {
+    await saveSetting('kev_offset', String(saved.next));
+    return `${saved.next}/${saved.total} entries`;
+  }
+  await saveSetting('kev_offset', '0');
   await saveSetting('kev_loaded', String(now));
-  return `${n} entries`;
+  return `${saved.total} entries`;
 }
 
 // Queue an alert per CVE; existing (cve, kind) pairs are left alone.
@@ -127,15 +144,30 @@ async function queue(rows) {
   return added.length;
 }
 
-async function pollNew(now, nvd, seeding) {
-  const cursor = Number(await getSetting('nvd_cursor')) || 0;
-  const from = cursor ? Math.max(cursor - OVERLAP_MS, now - MAX_LOOKBACK_MS) : now - FIRST_LOOKBACK_MS;
+async function pollNew(now, nvd, seeding, deadline) {
+  // A partial window is resumed on the next tick: restarting from page 0 after
+  // downtime would never finish once a tick can only spend one NVD request.
+  let from = Number(await getSetting('nvd_win_from')) || 0;
+  let to = Number(await getSetting('nvd_win_to')) || 0;
+  let start = Number(await getSetting('nvd_start')) || 0;
+  if (!from || !to) {
+    const cursor = Number(await getSetting('nvd_cursor')) || 0;
+    from = cursor ? Math.max(cursor - OVERLAP_MS, now - MAX_LOOKBACK_MS) : now - FIRST_LOOKBACK_MS;
+    to = now;
+    start = 0;
+    await saveSetting('nvd_win_from', String(from));
+    await saveSetting('nvd_win_to', String(to));
+    await saveSetting('nvd_start', '0');
+  }
   let fetched = 0;
   let queued = 0;
-  for (let start = 0; ; start += 200) {
-    if (nvd.left <= 0) return { fetched, queued, partial: true }; // cursor stays: the window is fetched again
+  for (; ; start += TICK_NVD_PAGE) {
+    if (nvd.left <= 0 || timeLeft(deadline) < FETCH_SLACK_MS) {
+      await saveSetting('nvd_start', String(start));
+      return { fetched, queued, partial: true };
+    }
     nvd.left--;
-    const page = await publishedBetween(from, now, start);
+    const page = await publishedBetween(from, to, start, TICK_NVD_PAGE);
     await saveCves(page.items);
     fetched += page.items.length;
     queued += await queue(page.items
@@ -143,13 +175,17 @@ async function pollNew(now, nvd, seeding) {
       .map((c) => ({ cveId: c.id, kind: 'new', status: seeding ? 'seeded' : 'sending', createdAt: nowSec() })));
     if (start + page.items.length >= page.total || !page.items.length) break;
   }
-  await saveSetting('nvd_cursor', String(now));
+  await saveSetting('nvd_cursor', String(to));
+  await saveSetting('nvd_win_from', '0');
+  await saveSetting('nvd_win_to', '0');
+  await saveSetting('nvd_start', '0');
   return { fetched, queued };
 }
 
 // Trending: KEV entries added in the last KEV_DAYS days, and CVEs named by
 // recently updated GitHub PoC repositories.
-async function pollTrending(seeding) {
+async function pollTrending(seeding, deadline) {
+  if (timeLeft(deadline) < FETCH_SLACK_MS) return { candidates: 0, queued: 0, deferred: true };
   const since = new Date(Date.now() - KEV_DAYS * 86400_000).toISOString().slice(0, 10);
   const recentKev = await db.select().from(kev).where(sql`${kev.dateAdded} >= ${since}`).all();
   const pocs = await githubPocs().catch((e) => {
@@ -183,20 +219,20 @@ const kevSignal = (k) => (k ? {
 // Pending trending alerts need the CVE's details (NVD) and EPSS score before
 // they go out. NVD requests left over also fill in details for seeded ones,
 // so the 🔥 Trending list has descriptions.
-async function enrich(nvd) {
+async function enrich(nvd, deadline) {
   const pending = await db.select().from(alerts)
     .where(and(eq(alerts.kind, 'trending'), eq(alerts.status, 'pending')))
-    .orderBy(asc(alerts.id)).limit(10).all();
+    .orderBy(asc(alerts.id)).limit(ENRICH_PENDING).all();
   const backlog = await db.all(sql`SELECT a.id, a.cve_id AS cveId, a.tries FROM alerts a
     LEFT JOIN cves c ON c.id = a.cve_id
     WHERE a.kind = 'trending' AND a.status = 'seeded' AND c.id IS NULL AND a.tries < ${MAX_TRIES}
-    ORDER BY a.id DESC LIMIT 5`);
+    ORDER BY a.id DESC LIMIT ${ENRICH_BACKLOG}`);
 
   const all = [...pending, ...backlog];
   if (!all.length) return { pending: 0, ready: 0, backlog: 0 };
 
   // EPSS only adds a line to the alert; when it's down the alert goes without.
-  const epss = pending.length
+  const epss = pending.length && timeLeft(deadline) >= FETCH_SLACK_MS
     ? await epssScores(pending.map((a) => a.cveId)).catch((e) => {
       console.warn('EPSS failed:', e.message);
       return {};
@@ -208,9 +244,10 @@ async function enrich(nvd) {
 
   let ready = 0;
   for (const a of all) {
+    if (Date.now() > deadline) break;
     let tries = a.tries;
     let found = known.has(a.cveId);
-    if (!found && nvd.left > 0) {
+    if (!found && nvd.left > 0 && timeLeft(deadline) >= FETCH_SLACK_MS) {
       nvd.left--;
       try {
         const cve = await lookup(a.cveId);
@@ -274,13 +311,20 @@ async function deliver(deadline, maxSends) {
         rendered[locale] ??= broadcast
           ? { text: `📢 ${esc(alert.signals?.text)}` }
           : { ...alertMessage(cve, alert.kind, alert.signals, locale), widget: alertWidget(alert, cve, locale) };
-        const outcome = await sendAlert(chat.id, rendered[locale]);
+        let outcome;
+        try {
+          outcome = await sendAlert(chat.id, rendered[locale]);
+        } catch (e) {
+          // One chat's unexpected failure must not drop the rest of the queue.
+          console.warn('alert not sent to', chat.id, e.description ?? e.message);
+          outcome = 'failed';
+        }
         if (outcome === 'retry') return { sent, failed, skipped, done, more: true, rateLimited: true };
         if (outcome === 'sent') sent++;
         else failed++;
         cursor = saved = chat.id;
         await db.update(alerts).set({ cursor }).where(eq(alerts.id, alert.id)).run();
-        await sleep(40);
+        await sleep(PACE_MS);
       }
       if (cursor !== saved) {
         saved = cursor;
@@ -317,7 +361,11 @@ function alertWidget(alert, cve, locale) {
 // Private chats get the widget when there is one, else (or when it fails) the text.
 async function sendAlert(chatId, { text, reply_markup, widget }) {
   if (widget && isPrivateChat(chatId)) {
-    if (await sendWidgetCard(chatId, { widget, keyboard: reply_markup?.inline_keyboard })) return 'sent';
+    try {
+      if (await sendWidgetCard(chatId, { widget, keyboard: reply_markup?.inline_keyboard })) return 'sent';
+    } catch (e) {
+      console.warn('widget alert failed, sending text:', e.description ?? e.message);
+    }
   }
   for (let attempt = 0; ; attempt++) {
     try {
@@ -329,7 +377,7 @@ async function sendAlert(chatId, { text, reply_markup, widget }) {
       if (!(e instanceof BotApiError)) throw e;
       const wait = e.parameters?.retry_after;
       if (e.code === 429 && wait != null) {
-        if (attempt === 0 && wait <= 3) {
+        if (attempt === 0 && wait <= 3 && canWait()) {
           await sleep(wait * 1000);
           continue;
         }

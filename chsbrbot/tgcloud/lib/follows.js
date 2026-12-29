@@ -76,7 +76,7 @@ export async function followedIds(chatId, { limit, offset }) {
 
 // Scheduler: look up on NVD again the followed CVEs whose details are oldest,
 // using whatever NVD requests are left this run.
-export async function refreshFollowed(nvd) {
+export async function refreshFollowed(nvd, deadline = Infinity) {
   if (nvd.left <= 0) return { refreshed: 0 };
   const stale = await db.all(sql`SELECT DISTINCT f.cve_id AS id, COALESCE(c.updated_at, 0) AS at FROM follows f
     LEFT JOIN cves c ON c.id = f.cve_id
@@ -84,7 +84,7 @@ export async function refreshFollowed(nvd) {
     ORDER BY at LIMIT ${nvd.left}`);
   let refreshed = 0;
   for (const { id } of stale) {
-    if (nvd.left <= 0) break;
+    if (nvd.left <= 0 || Date.now() > deadline) break;
     nvd.left--;
     const cve = await lookup(id).catch((e) => {
       console.warn('NVD lookup failed', id, e.message);

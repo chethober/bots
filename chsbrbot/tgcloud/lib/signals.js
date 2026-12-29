@@ -13,8 +13,6 @@ import { and, eq, inArray } from 'sdk/db';
 import { alerts, kev } from '../schema.js';
 import { epssScores } from './feeds.js';
 
-const LIVE_WAIT_MS = 2500;
-
 // → Map of id → { kev, epss, pocAt }.
 export async function signalsFor(ids, { live = false } = {}) {
   const out = new Map(ids.map((id) => [id, { kev: null, epss: null, pocAt: null }]));
@@ -33,10 +31,9 @@ export async function signalsFor(ids, { live = false } = {}) {
   }
   const missing = ids.filter((id) => !out.get(id).epss);
   if (live && missing.length) {
-    const scores = await Promise.race([
-      epssScores(missing),
-      new Promise((resolve) => setTimeout(() => resolve({}), LIVE_WAIT_MS)),
-    ]).catch((e) => {
+    // tgcloud has no setTimeout, so EPSS is awaited directly. A failed or slow
+    // lookup leaves the widget without a score rather than blocking the card.
+    const scores = await epssScores(missing).catch((e) => {
       console.warn('EPSS failed:', e.message);
       return {};
     });
