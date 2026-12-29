@@ -30,10 +30,13 @@ export async function signalsFor(ids, { live = false } = {}) {
     if (a.signals?.pocs?.length && a.status !== 'seeded') s.pocAt = a.createdAt;
   }
   const missing = ids.filter((id) => !out.get(id).epss);
-  if (live && missing.length) {
-    // tgcloud has no setTimeout, so EPSS is awaited directly. A failed or slow
-    // lookup leaves the widget without a score rather than blocking the card.
-    const scores = await epssScores(missing).catch((e) => {
+  // Live EPSS is optional. The isolate has no setTimeout to bound the wait, and
+  // a hung FIRST request would push an interactive view past the 3 s wall timer.
+  if (live && missing.length && typeof setTimeout === 'function') {
+    const scores = await Promise.race([
+      epssScores(missing),
+      new Promise((resolve) => setTimeout(() => resolve({}), 1200)),
+    ]).catch((e) => {
       console.warn('EPSS failed:', e.message);
       return {};
     });

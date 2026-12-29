@@ -2,18 +2,19 @@
 // this and a GitHub Actions workflow calls it every ~10 minutes.
 //
 // The platform kills a run after about 3 s of wall time, so each pass stays
-// inside TICK_BUDGET_MS and leaves the rest for the next run. Delivery of
-// already-queued alerts runs first, so a slow NVD or KEV fetch cannot starve
-// pending cards:
-//   1. deliver   send queued alerts chat by chat, until the time budget is used
-//   2. updates   tell chats about changes to the CVEs they follow
-//   3. digests   send the daily and weekly digests that are due
-//   4. kev       reload the CISA KEV catalog, twice a day, in chunks
-//   5. poll      fetch CVEs published since the last run from NVD; queue an
+// inside TICK_BUDGET_MS and leaves the rest for the next pass. GitHub often
+// fires the workflow only a few times a day, so the workflow loops passes
+// while `more` is set. Each pass fetches first, then delivers, so a CVE found
+// in this workflow run can go out in the same run:
+//   1. kev       reload the CISA KEV catalog, twice a day, in chunks
+//   2. poll      fetch CVEs published since the last run from NVD; queue an
 //                alert for each one above MIN_CVSS
-//   6. trending  queue an alert for each new KEV entry or GitHub PoC
-//   7. enrich    fetch NVD details and EPSS scores for queued trending alerts
-//   8. follows   look followed CVEs up on NVD again with the requests left
+//   3. trending  queue an alert for each new KEV entry or GitHub PoC
+//   4. enrich    fetch NVD details and EPSS scores for queued trending alerts
+//   5. follows   look followed CVEs up on NVD again with the requests left
+//   6. deliver   send queued alerts chat by chat, until the time budget is used
+//   7. updates   tell chats about changes to the CVEs they follow
+//   8. digests   send the daily and weekly digests that are due
 //
 // The very first run records what is already out there as `seeded` instead of
 // sending it, so switching the bot over doesn't flood every chat.
@@ -41,7 +42,7 @@ const KEV_EVERY_MS = 12 * 3600_000;
 const FIRST_LOOKBACK_MS = 2 * 3600_000; // first run, or after the cursor is lost
 const MAX_LOOKBACK_MS = 24 * 3600_000; // after downtime, don't alert older CVEs
 const OVERLAP_MS = 15 * 60_000; // NVD can list a CVE a little after its publish time
-const LOCK_STALE_MS = 60_000;
+const LOCK_STALE_MS = 15_000;
 const MAX_TRIES = 3;
 const ENRICH_PENDING = 3;
 const ENRICH_BACKLOG = 2;
@@ -60,27 +61,15 @@ export async function runTick({ budgetMs = TICK_BUDGET_MS, maxSends = TICK_MAX_S
   try {
     const seeding = !(await getSetting('seeded'));
     if (seeding) report.seeding = true;
-    // Deliver first: a backlog must keep moving even when inbound fetches are slow.
-    const outbound = [
-      ['deliver', () => deliver(deadline, maxSends)],
-      ['updates', () => notifyFollowers(deadline, chatLocale)],
-      ['digests', () => sendDigests(deadline)],
-    ];
-    for (const [name, step] of outbound) {
-      if (Date.now() > deadline) break;
-      try {
-        report[name] = await step();
-      } catch (e) {
-        console.error(`tick ${name}:`, e);
-        report.errors.push(`${name}: ${e.message}`);
-      }
-    }
     // NVD allows 5 requests per 30 s without a key, 50 with one. A 3 s tick
-    // cannot spend the old budget of 3 / 20 requests.
-    const nvd = { left: NVD_API_KEY ? 2 : 1 };
+    // cannot spend the old budget of 3 / 20 requests. The single unauthenticated
+    // request is reserved for enrich when a pending trending alert still needs
+    // an NVD lookup, so poll cannot starve that queue forever.
+    const nvd = { left: NVD_API_KEY ? 2 : 1, used: 0 };
+    const reserveEnrich = nvd.left <= 1 && await enrichNeedsNvd();
     const inbound = [
       ['kev', () => refreshKev(started, deadline)],
-      ['poll', () => pollNew(started, nvd, seeding, deadline)],
+      ['poll', () => pollNew(started, nvd, seeding, deadline, reserveEnrich)],
       ['trending', () => pollTrending(seeding, deadline)],
       ['enrich', () => enrich(nvd, deadline)],
       ['follows', () => refreshFollowed(nvd, deadline)],
@@ -99,14 +88,49 @@ export async function runTick({ budgetMs = TICK_BUDGET_MS, maxSends = TICK_MAX_S
         report.errors.push(`${name}: ${e.message}`);
       }
     }
+    const outbound = [
+      ['deliver', () => deliver(deadline, maxSends)],
+      ['updates', () => notifyFollowers(deadline, chatLocale)],
+      ['digests', () => sendDigests(deadline)],
+    ];
+    for (const [name, step] of outbound) {
+      if (Date.now() > deadline) break;
+      try {
+        report[name] = await step();
+      } catch (e) {
+        console.error(`tick ${name}:`, e);
+        report.errors.push(`${name}: ${e.message}`);
+      }
+    }
     // Seeding ends only after a run that recorded everything without errors.
     if (seeding && complete && !report.poll?.partial) await saveSetting('seeded', String(started));
+    report.nvd = nvd.used;
+    report.more = stillMore(report);
   } finally {
     await saveSetting('lock', '0');
   }
   report.ms = Date.now() - started;
   await saveSetting('last_tick', JSON.stringify(report)).catch(() => {});
   return report;
+}
+
+function stillMore(report) {
+  if (report.deliver?.more || report.poll?.partial || report.trending?.deferred) return true;
+  if (report.updates?.more || report.digests?.more) return true;
+  if (typeof report.kev === 'string' && report.kev.includes('/')) return true;
+  if (report.enrich?.pending && !report.enrich?.ready && report.nvd === 0) return true;
+  if (report.enrich?.pending > (report.enrich?.ready ?? 0)) return true;
+  return false;
+}
+
+async function enrichNeedsNvd() {
+  const pending = await db.select().from(alerts)
+    .where(and(eq(alerts.kind, 'trending'), eq(alerts.status, 'pending')))
+    .orderBy(asc(alerts.id)).limit(ENRICH_PENDING).all();
+  if (!pending.length) return false;
+  const known = new Set((await db.select({ id: cves.id }).from(cves)
+    .where(inArray(cves.id, pending.map((a) => a.cveId))).all()).map((r) => r.id));
+  return pending.some((a) => !known.has(a.cveId));
 }
 
 async function chatLocale(id) {
@@ -144,7 +168,7 @@ async function queue(rows) {
   return added.length;
 }
 
-async function pollNew(now, nvd, seeding, deadline) {
+async function pollNew(now, nvd, seeding, deadline, reserveEnrich = false) {
   // A partial window is resumed on the next tick: restarting from page 0 after
   // downtime would never finish once a tick can only spend one NVD request.
   let from = Number(await getSetting('nvd_win_from')) || 0;
@@ -162,11 +186,12 @@ async function pollNew(now, nvd, seeding, deadline) {
   let fetched = 0;
   let queued = 0;
   for (; ; start += TICK_NVD_PAGE) {
-    if (nvd.left <= 0 || timeLeft(deadline) < FETCH_SLACK_MS) {
+    if (nvd.left <= 0 || (reserveEnrich && nvd.left <= 1) || timeLeft(deadline) < FETCH_SLACK_MS) {
       await saveSetting('nvd_start', String(start));
       return { fetched, queued, partial: true };
     }
     nvd.left--;
+    nvd.used++;
     const page = await publishedBetween(from, to, start, TICK_NVD_PAGE);
     await saveCves(page.items);
     fetched += page.items.length;
@@ -249,6 +274,7 @@ async function enrich(nvd, deadline) {
     let found = known.has(a.cveId);
     if (!found && nvd.left > 0 && timeLeft(deadline) >= FETCH_SLACK_MS) {
       nvd.left--;
+      nvd.used++;
       try {
         const cve = await lookup(a.cveId);
         if (cve) await saveCves([cve]);
@@ -315,9 +341,9 @@ async function deliver(deadline, maxSends) {
         try {
           outcome = await sendAlert(chat.id, rendered[locale]);
         } catch (e) {
-          // One chat's unexpected failure must not drop the rest of the queue.
+          // Transient / unexpected: keep the cursor so this chat is retried.
           console.warn('alert not sent to', chat.id, e.description ?? e.message);
-          outcome = 'failed';
+          return { sent, failed, skipped, done, more: true, retry: true };
         }
         if (outcome === 'retry') return { sent, failed, skipped, done, more: true, rateLimited: true };
         if (outcome === 'sent') sent++;
@@ -383,6 +409,7 @@ async function sendAlert(chatId, { text, reply_markup, widget }) {
         }
         return 'retry';
       }
+      if (e.code >= 500) return 'retry';
       if (e.parameters?.migrate_to_chat_id) await migrate(chatId, e.parameters.migrate_to_chat_id);
       else if (isGone(e)) await setActive(chatId, false);
       console.warn('alert not sent to', chatId, e.description);

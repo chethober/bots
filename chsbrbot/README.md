@@ -101,21 +101,25 @@ npm test      # renders real NVD records in every language and checks Telegram's
 ## How it works
 
 Telegram Serverless has no cron, so [`.github/workflows/chsbrbot-tick.yml`](../.github/workflows/chsbrbot-tick.yml)
-runs `endpoints/tick` every 10 minutes. The platform stops a run after about 3 s, so each run does a bounded
-amount of work and leaves the rest for the next one ([`lib/scheduler.js`](tgcloud/lib/scheduler.js)):
+runs `endpoints/tick`. GitHub often starts that workflow only a few times a day, and the platform stops each
+isolate after about 3 s, so the job loops bounded passes while work remains ([`scripts/tick-loop.mjs`](scripts/tick-loop.mjs),
+[`lib/scheduler.js`](tgcloud/lib/scheduler.js)):
 
-1. deliver queued alerts chat by chat, skipping chats whose filters leave the alert out or that get digests. Each alert remembers the last chat it reached, so delivery picks up where the last run stopped;
-2. send updates on followed CVEs;
-3. send the daily and weekly digests that are due, including write-ups ingested since the last digest;
-4. reload the CISA KEV catalog (twice a day), in chunks if the catalog does not fit in one run;
-5. fetch the CVEs NVD published since the last run and queue an alert for each one above the threshold;
-6. queue an alert for each new trending CVE;
-7. fetch NVD details and EPSS scores for queued trending alerts;
-8. look followed CVEs up on NVD again, with the requests left.
+1. reload the CISA KEV catalog (twice a day), in chunks if the catalog does not fit in one pass;
+2. fetch the CVEs NVD published since the last run and queue an alert for each one above the threshold;
+3. queue an alert for each new trending CVE;
+4. fetch NVD details and EPSS scores for queued trending alerts;
+5. look followed CVEs up on NVD again, with the requests left;
+6. deliver queued alerts chat by chat, skipping chats whose filters leave the alert out or that get digests. Each alert remembers the last chat it reached, so delivery picks up where the last pass stopped;
+7. send updates on followed CVEs;
+8. send the daily and weekly digests that are due, including write-ups ingested since the last digest.
 
-Without an NVD API key a run makes at most 1 NVD request; with a key in `tgcloud/lib/secrets.js` it makes up to 2.
-A partial NVD window is resumed on the next run. The runtime has no `setTimeout`, so the scheduler does not pause
-between sends; a Telegram 429 stops the run and the next one continues from the saved cursor.
+Without an NVD API key a pass makes at most 1 NVD request; with a key in `tgcloud/lib/secrets.js` it makes up to 2.
+If a pending trending alert still needs an NVD lookup, that request is reserved for enrich so poll cannot starve it.
+The loop waits between NVD requests to stay inside 5 requests / 30 s without a key. A partial NVD window is resumed
+on the next pass. The runtime has no `setTimeout`, so the scheduler does not pause between sends; a Telegram 429
+stops the pass and the next one continues from the saved cursor. A workflow run sends at most 160 alerts so a
+24 h lookback cannot flood every chat at once.
 
 Private-chat CVE widgets are sent when Telegram accepts them. Production currently answers `sendWidget` with
 `INPUT_MEDIA_WIDGET_NOT_ALLOWED` for general bots, so the same alert goes out as the text card and the rest of

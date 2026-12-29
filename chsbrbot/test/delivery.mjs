@@ -2,7 +2,7 @@
 //   node --import ./test/no-runtime-globals.mjs --import ./test/register-memory.mjs test/delivery.mjs
 import assert from 'node:assert/strict';
 import {
-  BotApiError, dump, resetApi, resetStore, seed, sent, setChatMessageError, setWidgetError, apiCalls,
+  BotApiError, dump, resetApi, resetStore, seed, sent, setChatMessageError, setWidgetError, apiCalls, setFetch,
 } from './sdk-memory.mjs';
 import { runTick } from '../tgcloud/lib/scheduler.js';
 import { sleep, canWait } from '../tgcloud/lib/runtime.js';
@@ -33,6 +33,12 @@ function baseState({ chats, alerts } = {}) {
   resetStore();
   resetApi();
   resetWidgets();
+  setFetch(async () => ({
+    ok: true,
+    status: 200,
+    async json() { return { vulnerabilities: [], totalResults: 0, items: [], data: [] }; },
+    async text() { return ''; },
+  }));
   seed('settings', [
     { key: 'lock', value: '0' },
     { key: 'seeded', value: String(now) },
@@ -75,6 +81,17 @@ function baseState({ chats, alerts } = {}) {
   assert.equal(report.deliver.sent, 2, 'one bad card does not block the rest');
   assert.equal(dump('alerts')[0].status, 'sent');
   assert.deepEqual(sent.filter((m) => m.type === 'text').map((m) => m.chat_id).sort((a, b) => a - b), [-100, 22]);
+}
+
+{
+  baseState();
+  setWidgetError(new BotApiError('Bad Request: INPUT_MEDIA_WIDGET_NOT_ALLOWED'));
+  setChatMessageError(11, new Error('network down'));
+  const report = await runTick({ budgetMs: 2000, maxSends: 8 });
+  assert.equal(report.deliver.retry, true);
+  assert.equal(dump('alerts')[0].status, 'sending', 'a transient outage leaves the alert queued');
+  assert.equal(dump('alerts')[0].cursor, -100, 'the cursor stays on the last successful chat');
+  assert.deepEqual(sent.filter((m) => m.type === 'text').map((m) => m.chat_id), [-100]);
 }
 
 {
@@ -123,6 +140,83 @@ function baseState({ chats, alerts } = {}) {
 {
   const map = await signalsFor([cve.id], { live: true });
   assert.equal(map.get(cve.id).epss, null);
+}
+
+{
+  baseState({ alerts: [] });
+  setWidgetError(new BotApiError('Bad Request: INPUT_MEDIA_WIDGET_NOT_ALLOWED'));
+  seed('settings', [
+    { key: 'lock', value: '0' },
+    { key: 'seeded', value: String(now) },
+    { key: 'kev_loaded', value: String(now) },
+    { key: 'nvd_cursor', value: String(now - 3600_000) },
+  ]);
+  setFetch(async (url) => ({
+    ok: true,
+    status: 200,
+    async json() {
+      if (String(url).includes('nvd.nist.gov')) {
+        return {
+          totalResults: 1,
+          vulnerabilities: [{
+            cve: {
+              id: 'CVE-2026-2000',
+              descriptions: [{ lang: 'en', value: 'A newly published critical bug.' }],
+              metrics: { cvssMetricV31: [{ type: 'Primary', cvssData: { baseScore: 9.1, baseSeverity: 'CRITICAL', vectorString: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H' } }] },
+            },
+          }],
+        };
+      }
+      return { vulnerabilities: [], totalResults: 0, items: [], data: [] };
+    },
+    async text() { return ''; },
+  }));
+  const report = await runTick({ budgetMs: 2000, maxSends: 8 });
+  assert.equal(report.poll?.queued, 1, 'poll queues the new CVE');
+  assert.equal(report.deliver?.sent, 3, 'the same pass delivers the CVE it just queued');
+  assert.equal(dump('alerts').find((a) => a.cveId === 'CVE-2026-2000')?.status, 'sent');
+}
+
+{
+  baseState({
+    alerts: [{
+      id: 2, cveId: 'CVE-2026-3000', kind: 'trending', status: 'pending', signals: {}, tries: 0, cursor: null, createdAt: Math.floor(now / 1000),
+    }],
+  });
+  seed('settings', [
+    { key: 'lock', value: '0' },
+    { key: 'seeded', value: String(now) },
+    { key: 'kev_loaded', value: String(now) },
+    { key: 'nvd_cursor', value: String(now - 3600_000) },
+  ]);
+  let nvdCalls = 0;
+  setFetch(async (url) => ({
+    ok: true,
+    status: 200,
+    async json() {
+      if (String(url).includes('nvd.nist.gov')) {
+        nvdCalls++;
+        if (String(url).includes('cveId=')) {
+          return {
+            vulnerabilities: [{
+              cve: {
+                id: 'CVE-2026-3000',
+                descriptions: [{ lang: 'en', value: 'Trending bug.' }],
+                metrics: { cvssMetricV31: [{ type: 'Primary', cvssData: { baseScore: 8.8, baseSeverity: 'HIGH', vectorString: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H' } }] },
+              },
+            }],
+          };
+        }
+        return { totalResults: 0, vulnerabilities: [] };
+      }
+      return { vulnerabilities: [], totalResults: 0, items: [], data: [] };
+    },
+    async text() { return ''; },
+  }));
+  const report = await runTick({ budgetMs: 2000, maxSends: 8 });
+  assert.equal(nvdCalls, 1, 'the single NVD request is reserved for enrich');
+  assert.equal(report.enrich?.ready, 1, 'pending trending alerts are not starved by poll');
+  assert.equal(dump('alerts').find((a) => a.cveId === 'CVE-2026-3000')?.status, 'sent');
 }
 
 console.log('ok: delivery without setTimeout, widget fallback, isolated failures, send cap');
